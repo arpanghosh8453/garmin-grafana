@@ -2,7 +2,6 @@
 import traceback
 import re
 import base64, requests, time, pytz, logging, os, sys, dotenv, io, zipfile
-import ssl
 from fitparse import FitFile, FitParseError
 from datetime import datetime, timedelta
 from influxdb import InfluxDBClient
@@ -180,18 +179,18 @@ def garmin_login():
             garmin.login(token_store)
             logging.info("Login to Garmin Connect successful using stored session tokens.")
             return garmin
-        except (FileNotFoundError, GarminConnectAuthenticationError, GarminConnectConnectionError) as err:
-            if not _is_network_error(err):
-                break
-            # garminconnect reports some network failures (connection refused, SSL EOF, timeouts) as
-            # authentication errors. The stored tokens were not rejected, so wait and try them again
-            # instead of starting a credential login that cannot complete without a terminal.
+        except (GarminConnectConnectionError, GarminConnectTooManyRequestsError) as err:
+            # Since garminconnect 0.3.21 a rejected token is always a GarminConnectAuthenticationError;
+            # these two mean a network/server problem or a rate limit. The stored tokens are still good,
+            # so wait and try them again instead of starting a credential login.
             logging.warning(
-                f"Network error while logging in with stored tokens ({_root_cause(err)}). "
+                f"Could not reach Garmin Connect with the stored tokens ({err}). "
                 f"The tokens were not rejected - retrying in {retry_wait} seconds..."
             )
             time.sleep(retry_wait)
             retry_wait = min(retry_wait * 2, LOGIN_NETWORK_RETRY_MAX_SECONDS)
+        except (FileNotFoundError, GarminConnectAuthenticationError):
+            break
 
     logging.warning("Session is expired or login information not present/incorrect. You'll need to log in again...login with your Garmin Connect credentials to generate them.")
     try:
@@ -221,34 +220,6 @@ def garmin_login():
 
 LOGIN_NETWORK_RETRY_START_SECONDS = 30
 LOGIN_NETWORK_RETRY_MAX_SECONDS = 600
-_NETWORK_ERROR_TYPES = (
-    requests.exceptions.ConnectionError,  # includes requests.exceptions.SSLError
-    requests.exceptions.Timeout,
-    ssl.SSLError,
-    ConnectionError,
-    TimeoutError,
-)
-
-
-def _exception_chain(err):
-    """Yield err and the exceptions it was raised from (``raise ... from ...`` or implicit context)."""
-    seen = set()
-    while err is not None and id(err) not in seen:
-        seen.add(id(err))
-        yield err
-        err = err.__cause__ if err.__cause__ is not None else (None if err.__suppress_context__ else err.__context__)
-
-
-def _is_network_error(err):
-    """True when a login failure was caused by the network (refused, reset, SSL EOF, timeout), not by rejected tokens."""
-    return any(isinstance(e, _NETWORK_ERROR_TYPES) for e in _exception_chain(err))
-
-
-def _root_cause(err):
-    last = err
-    for last in _exception_chain(err):
-        pass
-    return f"{type(last).__name__}: {str(last)[:200]}"
 
 
 def _prompt(message):
