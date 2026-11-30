@@ -1336,28 +1336,43 @@ def fetch_activity_GPS(activityIDdict): # Uses FIT file by default, falls back t
 
 def get_lactate_threshold(date_str):
     points_list = []
-    endpoints = {}
-    
-    for ltsport in LACTATE_THRESHOLD_SPORTS:
-        endpoints[f"SpeedThreshold_{ltsport}"] = f"/biometric-service/stats/lactateThresholdSpeed/range/{date_str}/{date_str}?aggregation=daily&sport={ltsport}"
-        endpoints[f"HeartRateThreshold_{ltsport}"] = f"/biometric-service/stats/lactateThresholdHeartRate/range/{date_str}/{date_str}?aggregation=daily&sport={ltsport}"
 
-    for label, endpoint in endpoints.items():
-        lt_list_all = garmin_obj.connectapi(endpoint)
-        if lt_list_all:
-            for lt_dict in lt_list_all:
-                value = lt_dict.get("value")
-                if value is not None:
-                    points_list.append({
-                        "measurement": "LactateThreshold",
-                        "time": datetime.fromtimestamp(datetime.strptime(date_str, "%Y-%m-%d").timestamp(), tz=pytz.timezone("UTC")).isoformat(),
-                        "tags": {
-                            "Device": GARMIN_DEVICENAME,
-                            "Database_Name": INFLUXDB_DATABASE
-                        },
-                        "fields": {f"{label}": value}
-                    })
-                    logging.info(f"Success : Fetching {label} for date {date_str}")
+    for ltsport in LACTATE_THRESHOLD_SPORTS:
+        try:
+            if ltsport == "RUNNING":
+                # garminconnect's own reader: it passes the query as params (garminconnect 0.3.10+ rejects "?" in API paths)
+                lt_data = garmin_obj.get_lactate_threshold(latest=False, start_date=date_str, end_date=date_str) or {}
+                lt_lists = {
+                    f"SpeedThreshold_{ltsport}": lt_data.get("speed"),
+                    f"HeartRateThreshold_{ltsport}": lt_data.get("heart_rate")
+                }
+            else:
+                # garminconnect only reads RUNNING, so other sports use the same routes with the query passed as params
+                params = {"aggregation": "daily", "sport": ltsport}
+                lt_lists = {
+                    f"SpeedThreshold_{ltsport}": garmin_obj.connectapi(f"/biometric-service/stats/lactateThresholdSpeed/range/{date_str}/{date_str}", params=params),
+                    f"HeartRateThreshold_{ltsport}": garmin_obj.connectapi(f"/biometric-service/stats/lactateThresholdHeartRate/range/{date_str}/{date_str}", params=params)
+                }
+        except Exception as err:
+            # A lactate threshold failure should not skip the rest of the day's metrics
+            logging.warning(f"Failed to fetch Lactate Threshold ({ltsport}) for date {date_str}: {err}")
+            continue
+
+        for label, lt_list_all in lt_lists.items():
+            if lt_list_all:
+                for lt_dict in lt_list_all:
+                    value = lt_dict.get("value")
+                    if value is not None:
+                        points_list.append({
+                            "measurement": "LactateThreshold",
+                            "time": datetime.fromtimestamp(datetime.strptime(date_str, "%Y-%m-%d").timestamp(), tz=pytz.timezone("UTC")).isoformat(),
+                            "tags": {
+                                "Device": GARMIN_DEVICENAME,
+                                "Database_Name": INFLUXDB_DATABASE
+                            },
+                            "fields": {f"{label}": value}
+                        })
+                        logging.info(f"Success : Fetching {label} for date {date_str}")
 
     return points_list
     
