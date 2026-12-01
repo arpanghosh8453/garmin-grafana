@@ -54,7 +54,7 @@ jobs:
       - name: Build Helm Chart
         run: |
           cd k8s
-          helm plugin install https://github.com/melmorabity/helm-kubeconform --version 0.6.4.1
+          helm plugin install https://github.com/melmorabity/helm-kubeconform --version 0.6.4.1 --verify=false
           helm dependency build
           helm kubeconform --skip CustomResourceDefinition --summary .
           helm package . -d helm/charts --version ${{ env.IMAGE_TAG }}-helm
