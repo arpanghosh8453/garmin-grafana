@@ -1081,6 +1081,33 @@ def _build_cycling_dynamics_point(all_records_list, all_sessions_list, activityI
     }
 
 # %%
+def _fit_float(record, key, ndigits=2):
+    """Read a numeric FIT value as a rounded float (CORE values arrive as float32, e.g. 37.029998779)."""
+    value = record.get(key)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return round(float(value), ndigits)
+    return None
+
+# Native FIT field numbers of the CORE body temperature fields, per message type (Garmin FIT SDK profile)
+CORE_NATIVE_FIELD_NUMS = {
+    'record': {'core_temperature': 139},
+    'lap': {'avg_core_temperature': 158, 'min_core_temperature': 159, 'max_core_temperature': 160},
+    'session': {'avg_core_temperature': 208, 'min_core_temperature': 209, 'max_core_temperature': 210},
+}
+
+def _core_temperature(record, key, message_type):
+    """CORE body temperature in °C. The CORE Connect IQ data field writes it as a developer field named like the
+    native FIT field, which fitparse returns by name. Native sensor pairing writes the native FIT field, which
+    fitparse 1.2.0 doesn't know and returns raw as unknown_<num> (scale 100)."""
+    value = _fit_float(record, key)
+    if value is not None:
+        return value
+    num = CORE_NATIVE_FIELD_NUMS[message_type].get(key)
+    raw = record.get(f'unknown_{num}')
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw != 0xFFFF:
+        return round(raw / 100.0, 2)
+    return None
+
 def fetch_activity_GPS(activityIDdict): # Uses FIT file by default, falls back to TCX
     points_list = []
     for activityID in activityIDdict.keys():
@@ -1142,7 +1169,11 @@ def fetch_activity_GPS(activityIDdict): # Uses FIT file by default, falls back t
                                     "Vertical_Oscillation": parsed_record.get('vertical_oscillation', None),
                                     "Stance_Time": parsed_record.get('stance_time', None),
                                     "Vertical_Ratio": parsed_record.get('vertical_ratio', None),
-                                    "Step_Length": parsed_record.get('step_length', None)
+                                    "Step_Length": parsed_record.get('step_length', None),
+                                    "Core_Temperature": _core_temperature(parsed_record, 'core_temperature', 'record'),
+                                    "Skin_Temperature": _fit_float(parsed_record, 'skin_temperature'),
+                                    "Heat_Strain_Index": _fit_float(parsed_record, 'heat_strain_index', 1),
+                                    "Core_Data_Quality": parsed_record.get('core_data_quality') if isinstance(parsed_record.get('core_data_quality'), int) else None
                                 }
                             }
                             points_list.append(point)
@@ -1171,7 +1202,10 @@ def fetch_activity_GPS(activityIDdict): # Uses FIT file by default, falls back t
                                     "Aerobic_Training": session_record.get('total_training_effect', None),
                                     "Anaerobic_Training": session_record.get('total_anaerobic_training_effect', None),
                                     "Primary_Benefit": session_record.get('primary_benefit', None),
-                                    "Recovery_Time": session_record.get('recovery_time', None)
+                                    "Recovery_Time": session_record.get('recovery_time', None),
+                                    "Avg_Core_Temperature": _core_temperature(session_record, 'avg_core_temperature', 'session'),
+                                    "Min_Core_Temperature": _core_temperature(session_record, 'min_core_temperature', 'session'),
+                                    "Max_Core_Temperature": _core_temperature(session_record, 'max_core_temperature', 'session')
                                 }
                             }
                             points_list.append(point)
@@ -1236,7 +1270,10 @@ def fetch_activity_GPS(activityIDdict): # Uses FIT file by default, falls back t
                                     "Avg_Vertical_Oscillation": lap_record.get('avg_vertical_oscillation', None),
                                     "Avg_Stance_Time": lap_record.get('avg_stance_time', None),
                                     "Avg_Vertical_Ratio": lap_record.get('avg_vertical_ratio', None),
-                                    "Avg_Step_Length": lap_record.get('avg_step_length', None)
+                                    "Avg_Step_Length": lap_record.get('avg_step_length', None),
+                                    "Avg_Core_Temperature": _core_temperature(lap_record, 'avg_core_temperature', 'lap'),
+                                    "Min_Core_Temperature": _core_temperature(lap_record, 'min_core_temperature', 'lap'),
+                                    "Max_Core_Temperature": _core_temperature(lap_record, 'max_core_temperature', 'lap')
                                 }
                             }
                             points_list.append(point)
