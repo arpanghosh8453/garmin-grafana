@@ -1,4 +1,4 @@
-import garmin_fetch
+from . import garmin_fetch
 
 import argparse
 import json
