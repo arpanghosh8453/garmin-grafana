@@ -29,7 +29,7 @@ import logging
 import json
 import re
 import socket
-import garmin_fetch
+from . import garmin_fetch
 
 # The FIT file index contains a list of all activites and
 # their date, filename, and activity type. This index makes lookups

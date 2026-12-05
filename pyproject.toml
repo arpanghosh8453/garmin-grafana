@@ -15,4 +15,6 @@ dependencies = [
 ]
 
 [project.scripts]
-garmin-fetch = "garmin_grafana:main"
+fit-activity-importer = "garmin_grafana.fit_activity_importer:main"
+garmin-bulk-importer = "garmin_grafana.garmin_bulk_importer:main"
+garmin-fetch = "garmin_grafana.garmin_fetch:main"
