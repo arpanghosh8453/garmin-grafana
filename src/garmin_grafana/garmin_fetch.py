@@ -1713,7 +1713,8 @@ def get_lifestyle_data(date_str):
         logging.info(f"Fetching Lifestyle Journaling data for date {date_str}")
         journal_data = garmin_obj.get_lifestyle_logging_data(date_str)
         
-        daily_logs = journal_data.get('dailyLogsReport', [])
+        # Garmin returns "dailyLogsReport": null (not a missing key) on days with nothing logged
+        daily_logs = (journal_data or {}).get('dailyLogsReport') or []
         
         for log in daily_logs:
             behavior_name = log.get('name') or log.get('behavior')
