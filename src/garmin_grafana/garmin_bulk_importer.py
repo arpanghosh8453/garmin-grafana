@@ -365,7 +365,10 @@ class GarminBulkExport:
                         for msg in fit_file.messages:
                             if msg.name == "session":
                                 session_data = get_fields(msg)
-                                session_date = session_data["start_time"].replace(
+                                session_start_time = session_data.get("start_time")
+                                if session_start_time is None:
+                                    continue
+                                session_date = session_start_time.replace(
                                     tzinfo=timezone.utc
                                 )
                                 session_sport = session_data.get("sport", "Unknown")
@@ -401,6 +404,10 @@ class GarminBulkExport:
     def get_last_activity(self):
         """Mimics the Garmin API's get_last_activity endpoint"""
         return self.activities[-1]
+
+    def get_activity_hr_in_timezones(self, activity_id):
+        """Return HR zone boundaries, which are not included in bulk exports."""
+        return []
 
     def get_stats(self, date_str: str) -> dict:
         """Mimics the Garmin API's get_stats endpoint"""
