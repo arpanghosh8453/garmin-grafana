@@ -12,6 +12,7 @@ from garminconnect import (
     Garmin,
     GarminConnectAuthenticationError,
     GarminConnectConnectionError,
+    GarminConnectNotFoundError,
     GarminConnectTooManyRequestsError,
 )
 garmin_obj = None
@@ -241,6 +242,63 @@ def _is_http_status_error(err, status_code):
         return True
     return re.search(rf"\b{status_code}\b", str(err)) is not None
 
+# garminconnect raises GarminConnectConnectionError with one of these messages for some empty answers instead of returning them
+NO_DATA_MESSAGES = ("No data received from server", "No device solar input data received", "No heart rate data received",
+                    "No floors data received", "No activities count data received")
+
+def _error_chain(err):
+    seen = set()
+    while err is not None and id(err) not in seen:
+        seen.add(id(err))
+        yield err
+        err = err.__cause__ or err.__context__
+
+def _http_status(err):
+    """HTTP status of err or of an error in its cause chain (garminconnect wraps the HTTP error), else None."""
+    for e in _error_chain(err):
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        if isinstance(status, int):
+            return status
+    return None
+
+def is_no_data(err):
+    """True for garminconnect's error for an empty answer (see NO_DATA_MESSAGES): no data, not a failure."""
+    return isinstance(err, GarminConnectConnectionError) and _http_status(err) is None and str(err) in NO_DATA_MESSAGES
+
+def is_transport_error(err):
+    """True for the errors fetch_write_bulk retries or handles for the whole date: rate limit, login, a 5xx, a network failure.
+
+    garminconnect reports every failure as GarminConnectConnectionError, so the HTTP status (or a network error in the
+    cause chain) decides. A 4xx (404 included), an empty answer the library raises for, or a response it could not
+    handle belongs to the one endpoint that answered it.
+    """
+    if isinstance(err, (GarminConnectTooManyRequestsError, GarminConnectAuthenticationError)):
+        return True
+    if not isinstance(err, (GarminConnectConnectionError, requests.exceptions.RequestException)):
+        return False
+    status = _http_status(err)
+    if status is not None:
+        return status >= 500
+    return any(isinstance(e, (requests.exceptions.ConnectionError, requests.exceptions.Timeout)) for e in _error_chain(err))
+
+def guarded(metric, date_str, fetch, *args):
+    """Run one metric's fetch; if it fails, log an error naming the metric and return [] so the date's other metrics still run.
+
+    "No data" (Garmin answering null or empty) is not a failure: the fetch functions return [] for it themselves,
+    and garminconnect's own "No ... received" errors (see is_no_data) are logged as INFO.
+    Transport errors (see is_transport_error) are raised unchanged, so fetch_write_bulk can retry or skip the date.
+    """
+    try:
+        return fetch(*args)
+    except Exception as err:
+        if is_transport_error(err):
+            raise
+        if is_no_data(err):
+            logging.info(f"No data : {metric} for date {date_str} ({err})")
+            return []
+        logging.error(f"Failed : {metric} for date {date_str} - not written, the other metrics continue ({type(err).__name__}: {err})", exc_info=True)
+        return []
+
 # %%
 database_write_failures = 0 # failed writes so far, so the update loop can fetch the same dates again (postgres backend)
 
@@ -266,8 +324,8 @@ def write_points_to_influxdb(points):
 # %%
 def get_daily_stats(date_str):
     points_list = []
-    stats_json = garmin_obj.get_stats(date_str)
-    if stats_json['wellnessStartTimeGmt'] and datetime.strptime(date_str, "%Y-%m-%d") < datetime.today():
+    stats_json = garmin_obj.get_stats(date_str) or {}
+    if stats_json.get('wellnessStartTimeGmt') and datetime.strptime(date_str, "%Y-%m-%d") < datetime.today():
         points_list.append({
             "measurement":  "DailyStats",
             "time": pytz.timezone("UTC").localize(datetime.strptime(stats_json['wellnessStartTimeGmt'], "%Y-%m-%dT%H:%M:%S.%f")).isoformat(),
@@ -344,10 +402,13 @@ def get_last_sync():
     global GARMIN_DEVICENAME
     global GARMIN_DEVICEID
     points_list = []
-    sync_data = garmin_obj.get_device_last_used()
+    sync_data = garmin_obj.get_device_last_used() or {}
     if GARMIN_DEVICENAME_AUTOMATIC:
         GARMIN_DEVICENAME = sync_data.get('lastUsedDeviceName') or "Unknown"
         GARMIN_DEVICEID = sync_data.get('userDeviceId') or None
+    if not sync_data.get('lastUsedDeviceUploadTime'):
+        logging.warning("No associated/synced Garmin device found with your account")
+        return points_list
     points_list.append({
         "measurement":  "DeviceSync",
         "time": datetime.fromtimestamp(sync_data['lastUsedDeviceUploadTime']/1000, tz=pytz.timezone("UTC")).isoformat(),
@@ -369,9 +430,9 @@ def get_last_sync():
 # %%
 def get_sleep_data(date_str):
     points_list = []
-    all_sleep_data = garmin_obj.get_sleep_data(date_str)
-    sleep_json = all_sleep_data.get("dailySleepDTO", None)
-    if sleep_json["sleepEndTimestampGMT"]:
+    all_sleep_data = garmin_obj.get_sleep_data(date_str) or {}
+    sleep_json = all_sleep_data.get("dailySleepDTO") or {}
+    if sleep_json.get("sleepEndTimestampGMT"):
         points_list.append({
         "measurement":  "SleepSummary",
         "time": datetime.fromtimestamp(sleep_json["sleepEndTimestampGMT"]/1000, tz=pytz.timezone("UTC")).isoformat(),
@@ -556,9 +617,9 @@ def get_sleep_data(date_str):
 # %%
 def get_intraday_hr(date_str):
     points_list = []
-    hr_list = garmin_obj.get_heart_rates(date_str).get("heartRateValues") or []
+    hr_list = (garmin_obj.get_heart_rates(date_str) or {}).get("heartRateValues") or []
     for entry in hr_list:
-        if entry[1]:
+        if entry and entry[1]:
             points_list.append({
                     "measurement":  "HeartRateIntraday",
                     "time": datetime.fromtimestamp(entry[0]/1000, tz=pytz.timezone("UTC")).isoformat(),
@@ -577,9 +638,9 @@ def get_intraday_hr(date_str):
 # %%
 def get_intraday_steps(date_str):
     points_list = []
-    steps_list = garmin_obj.get_steps_data(date_str)
+    steps_list = garmin_obj.get_steps_data(date_str) or []
     for entry in steps_list:
-        if entry["steps"] or entry["steps"] == 0:
+        if entry.get("steps") is not None and entry.get("startGMT"):
             points_list.append({
                     "measurement":  "StepsIntraday",
                     "time": pytz.timezone("UTC").localize(datetime.strptime(entry['startGMT'], "%Y-%m-%dT%H:%M:%S.%f")).isoformat(),
@@ -598,9 +659,10 @@ def get_intraday_steps(date_str):
 # %%
 def get_intraday_stress(date_str):
     points_list = []
-    stress_list = garmin_obj.get_stress_data(date_str).get('stressValuesArray') or []
+    stress_data = garmin_obj.get_stress_data(date_str) or {} # one call for both arrays
+    stress_list = stress_data.get('stressValuesArray') or []
     for entry in stress_list:
-        if entry[1] or entry[1] == 0:
+        if entry and entry[1] is not None:
             points_list.append({
                     "measurement":  "StressIntraday",
                     "time": datetime.fromtimestamp(entry[0]/1000, tz=pytz.timezone("UTC")).isoformat(),
@@ -612,9 +674,9 @@ def get_intraday_stress(date_str):
                         "stressLevel": entry[1]
                     }
                 })
-    bb_list = garmin_obj.get_stress_data(date_str).get('bodyBatteryValuesArray') or []
+    bb_list = stress_data.get('bodyBatteryValuesArray') or []
     for entry in bb_list:
-        if entry[2] or entry[2] == 0:
+        if entry and len(entry) > 2 and entry[2] is not None:
             points_list.append({
                     "measurement":  "BodyBatteryIntraday",
                     "time": datetime.fromtimestamp(entry[0]/1000, tz=pytz.timezone("UTC")).isoformat(),
@@ -633,9 +695,9 @@ def get_intraday_stress(date_str):
 # %%
 def get_intraday_br(date_str):
     points_list = []
-    br_list = garmin_obj.get_respiration_data(date_str).get('respirationValuesArray') or []
+    br_list = (garmin_obj.get_respiration_data(date_str) or {}).get('respirationValuesArray') or []
     for entry in br_list:
-        if entry[1]:
+        if entry and entry[1]:
             points_list.append({
                     "measurement":  "BreathingRateIntraday",
                     "time": datetime.fromtimestamp(entry[0]/1000, tz=pytz.timezone("UTC")).isoformat(),
@@ -675,9 +737,9 @@ def get_intraday_hrv(date_str):
 # %%
 def get_body_composition(date_str):
     points_list = []
-    weight_list_all = garmin_obj.get_weigh_ins(date_str, date_str).get('dailyWeightSummaries', [])
+    weight_list_all = (garmin_obj.get_weigh_ins(date_str, date_str) or {}).get('dailyWeightSummaries') or []
     if weight_list_all:
-        weight_list = weight_list_all[0].get('allWeightMetrics', [])
+        weight_list = (weight_list_all[0] or {}).get('allWeightMetrics') or []
         for weight_dict in weight_list:
             data_fields = {
                     "weight": weight_dict.get("weight"),
@@ -693,7 +755,7 @@ def get_body_composition(date_str):
             if not all(value is None for value in data_fields.values()):
                 points_list.append({
                     "measurement":  "BodyComposition",
-                    "time": datetime.fromtimestamp((weight_dict['timestampGMT']/1000) , tz=pytz.timezone("UTC")).isoformat() if weight_dict['timestampGMT'] else datetime.strptime(date_str, "%Y-%m-%d").replace(hour=0, tzinfo=pytz.UTC).isoformat(), # Use GMT 00:00 is timestamp is not available (issue #15)
+                    "time": datetime.fromtimestamp((weight_dict['timestampGMT']/1000) , tz=pytz.timezone("UTC")).isoformat() if weight_dict.get('timestampGMT') else datetime.strptime(date_str, "%Y-%m-%d").replace(hour=0, tzinfo=pytz.UTC).isoformat(), # Use GMT 00:00 is timestamp is not available (issue #15)
                     "tags": {
                         "Device": GARMIN_DEVICENAME,
                         "Database_Name": INFLUXDB_DATABASE,
@@ -710,7 +772,7 @@ def get_activity_summary(date_str):
     points_list = []
     activity_with_gps_id_dict = {}
     strength_activity_id_dict = {}
-    activity_list = garmin_obj.get_activities_by_date(date_str, date_str)
+    activity_list = garmin_obj.get_activities_by_date(date_str, date_str) or []
     if ACTIVITY_TYPE_FILTER:
         activity_list = [a for a in activity_list if (a.get('activityType') or {}).get('typeKey', 'Unknown').lower() in ACTIVITY_TYPE_FILTER]
         logging.info(f"ACTIVITY_TYPE_FILTER active: kept {len(activity_list)} activities matching {ACTIVITY_TYPE_FILTER}")
@@ -733,7 +795,8 @@ def get_activity_summary(date_str):
             hr_zone_boundaries = [None] * 5
             if hr_zones_data:
                 for zone in hr_zones_data:
-                    hr_zone_boundaries[int(zone.get('zoneNumber')) - 1] = zone.get('zoneLowBoundary')
+                    if str((zone or {}).get('zoneNumber')) in ('1', '2', '3', '4', '5'):
+                        hr_zone_boundaries[int(zone['zoneNumber']) - 1] = zone.get('zoneLowBoundary')
             else:
                 logging.warning(f"No HR zone data found for activity: {activity_id}")
 
@@ -856,8 +919,8 @@ def get_strength_training_data(strength_activity_id_dict):
 
         exercise_set_points = None
         try:
-            exercise_sets_data = garmin_obj.get_activity_exercise_sets(activity_id)
-            exercises = exercise_sets_data.get('exerciseSets', []) or []
+            exercise_sets_data = garmin_obj.get_activity_exercise_sets(activity_id) or {}
+            exercises = exercise_sets_data.get('exerciseSets') or []
             exercise_set_points = []
             set_counter = 0
             for exercise in exercises:
@@ -902,18 +965,21 @@ def get_strength_training_data(strength_activity_id_dict):
                 })
             logging.info(f"Success : Fetching {set_counter} strength exercise sets for activity {activity_id}")
         except Exception as err:
-            logging.warning(f"Failed to fetch exercise sets for activity {activity_id}: {err}")
+            if is_transport_error(err):
+                raise
+            logging.error(f"Failed to fetch exercise sets for activity {activity_id}: {err}")
 
         if exercise_set_points is not None:
             if purge_existing_strength_exercise_sets(activity_id):
-                points_list.extend(exercise_set_points)
+                # written now: the stored sets were just deleted, and a later error (HR zones, the next activity) must not leave them missing
+                write_points_to_influxdb(exercise_set_points)
             else:
                 logging.warning(
                     f"Skipped : StrengthExerciseSet refresh for activity {activity_id} because stale rows could not be purged"
                 )
 
         try:
-            hr_zones_data = garmin_obj.get_activity_hr_in_timezones(activity_id)
+            hr_zones_data = garmin_obj.get_activity_hr_in_timezones(activity_id) or []
             for zone_info in hr_zones_data:
                 zone_number = zone_info.get('zoneNumber', zone_info.get('zone'))
                 if zone_number is None:
@@ -938,7 +1004,9 @@ def get_strength_training_data(strength_activity_id_dict):
                 })
             logging.info(f"Success : Fetching strength HR zones for activity {activity_id}")
         except Exception as err:
-            logging.warning(f"Failed to fetch HR zones for activity {activity_id}: {err}")
+            if is_transport_error(err):
+                raise
+            logging.error(f"Failed to fetch HR zones for activity {activity_id}: {err}")
 
     return points_list
 
@@ -1181,7 +1249,7 @@ def fetch_activity_GPS(activityIDdict): # Uses FIT file by default, falls back t
                         if session_record.get('start_time') or session_record.get('timestamp'):
                             point = {
                                 "measurement": "ActivitySession",
-                                "time": session_record['start_time'].replace(tzinfo=pytz.UTC).isoformat() or session_record['timestamp'].replace(tzinfo=pytz.UTC).isoformat(), 
+                                "time": (session_record.get('start_time') or session_record['timestamp']).replace(tzinfo=pytz.UTC).isoformat(), 
                                 "tags": {
                                     "Device": GARMIN_DEVICENAME,
                                     "Database_Name": INFLUXDB_DATABASE,
@@ -1213,7 +1281,7 @@ def fetch_activity_GPS(activityIDdict): # Uses FIT file by default, falls back t
                         if length_record.get('start_time') or length_record.get('timestamp'):
                             point = {
                                 "measurement": "ActivityLength",
-                                "time": length_record['start_time'].replace(tzinfo=pytz.UTC).isoformat() or length_record['timestamp'].replace(tzinfo=pytz.UTC).isoformat(), 
+                                "time": (length_record.get('start_time') or length_record['timestamp']).replace(tzinfo=pytz.UTC).isoformat(), 
                                 "tags": {
                                     "Device": GARMIN_DEVICENAME,
                                     "Database_Name": INFLUXDB_DATABASE,
@@ -1237,7 +1305,7 @@ def fetch_activity_GPS(activityIDdict): # Uses FIT file by default, falls back t
                         if lap_record.get('start_time') or lap_record.get('timestamp'):
                             point = {
                                 "measurement": "ActivityLap",
-                                "time": lap_record['start_time'].replace(tzinfo=pytz.UTC).isoformat() or lap_record['timestamp'].replace(tzinfo=pytz.UTC).isoformat(), 
+                                "time": (lap_record.get('start_time') or lap_record['timestamp']).replace(tzinfo=pytz.UTC).isoformat(), 
                                 "tags": {
                                     "Device": GARMIN_DEVICENAME,
                                     "Database_Name": INFLUXDB_DATABASE,
@@ -1392,13 +1460,15 @@ def get_lactate_threshold(date_str):
                 }
         except Exception as err:
             # A lactate threshold failure should not skip the rest of the day's metrics
-            logging.warning(f"Failed to fetch Lactate Threshold ({ltsport}) for date {date_str}: {err}")
+            if is_transport_error(err):
+                raise
+            logging.error(f"Failed to fetch Lactate Threshold ({ltsport}) for date {date_str}: {err}")
             continue
 
         for label, lt_list_all in lt_lists.items():
             if lt_list_all:
                 for lt_dict in lt_list_all:
-                    value = lt_dict.get("value")
+                    value = (lt_dict or {}).get("value")
                     if value is not None:
                         points_list.append({
                             "measurement": "LactateThreshold",
@@ -1415,11 +1485,13 @@ def get_lactate_threshold(date_str):
     
 def get_training_status(date_str):
     points_list = []
-    ts_list_all = garmin_obj.get_training_status(date_str)
-    ts_training_data_all = (ts_list_all.get("mostRecentTrainingStatus") or {}).get("latestTrainingStatusData", {})
+    ts_list_all = garmin_obj.get_training_status(date_str) or {}
+    ts_training_data_all = (ts_list_all.get("mostRecentTrainingStatus") or {}).get("latestTrainingStatusData") or {}
 
     if ts_training_data_all:
         for device_id, ts_dict in ts_training_data_all.items():
+            if not ts_dict:
+                continue
             logging.info(f"Success : Processing Training Status for Device {device_id}")
             data_fields = {
                 "trainingStatus": ts_dict.get("trainingStatus"),
@@ -1449,9 +1521,9 @@ def get_training_status(date_str):
 # Contribution from PR #17 by @arturgoms 
 def get_training_readiness(date_str):
     points_list = []
-    tr_list_all = garmin_obj.get_training_readiness(date_str)
-    if tr_list_all:
-        for tr_dict in tr_list_all:
+    tr_list_all = garmin_obj.get_training_readiness(date_str) or []
+    for tr_dict in tr_list_all:
+        if tr_dict:
             data_fields = {
                     "level": tr_dict.get("level"),
                     "score": tr_dict.get("score"),
@@ -1506,8 +1578,8 @@ def get_hillscore(date_str):
 # Contribution from PR #17 by @arturgoms 
 def get_race_predictions(date_str):
     points_list = []
-    rp_all_list = garmin_obj.get_race_predictions(startdate=date_str, enddate=date_str, _type="daily")
-    rp_all = rp_all_list[0] if len(rp_all_list) > 0 else {}
+    rp_all_list = garmin_obj.get_race_predictions(startdate=date_str, enddate=date_str, _type="daily") or []
+    rp_all = (rp_all_list[0] or {}) if len(rp_all_list) > 0 else {}
     if rp_all:
         data_fields = {
             "time5K": rp_all.get("time5K"),
@@ -1554,35 +1626,38 @@ def get_fitness_age(date_str):
 
 def get_vo2_max(date_str):
     points_list = []
-    max_metrics = garmin_obj.get_max_metrics(date_str)
-    try:
-        if max_metrics:
-            vo2_max_value = (max_metrics[0].get("generic") or {}).get("vo2MaxPreciseValue", None)
-            vo2_max_value_cycling = (max_metrics[0].get("cycling") or {}).get("vo2MaxPreciseValue", None)
-            if vo2_max_value or vo2_max_value_cycling:
-                points_list.append({
-                    "measurement":  "VO2_Max",
-                    "time": datetime.strptime(date_str,"%Y-%m-%d").replace(hour=0, tzinfo=pytz.UTC).isoformat(), # Use GMT 00:00 for daily record
-                    "tags": {
-                        "Device": GARMIN_DEVICENAME,
-                        "Database_Name": INFLUXDB_DATABASE
-                    },
-                    "fields": {"VO2_max_value" : vo2_max_value, "VO2_max_value_cycling" : vo2_max_value_cycling}
-                })
-                logging.info(f"Success : Fetching VO2-max for date {date_str}")
-        return points_list
-    except AttributeError as err:
-        return []
+    max_metrics = garmin_obj.get_max_metrics(date_str) or []
+    if max_metrics:
+        latest = max_metrics[0] or {} # Garmin answers [null] on days without a value
+        vo2_max_value = (latest.get("generic") or {}).get("vo2MaxPreciseValue", None)
+        vo2_max_value_cycling = (latest.get("cycling") or {}).get("vo2MaxPreciseValue", None)
+        if vo2_max_value or vo2_max_value_cycling:
+            points_list.append({
+                "measurement":  "VO2_Max",
+                "time": datetime.strptime(date_str,"%Y-%m-%d").replace(hour=0, tzinfo=pytz.UTC).isoformat(), # Use GMT 00:00 for daily record
+                "tags": {
+                    "Device": GARMIN_DEVICENAME,
+                    "Database_Name": INFLUXDB_DATABASE
+                },
+                "fields": {"VO2_max_value" : vo2_max_value, "VO2_max_value_cycling" : vo2_max_value_cycling}
+            })
+            logging.info(f"Success : Fetching VO2-max for date {date_str}")
+    return points_list
 
 def get_gear_data(date_str):
     points_list = []
     if date_str != datetime.today().strftime('%Y-%m-%d'):
         return points_list
     try:
-        profile_number = garmin_obj.get_device_last_used()['userProfileNumber']
-        gear_list = garmin_obj.get_gear(profile_number)
+        profile_number = (garmin_obj.get_device_last_used() or {}).get('userProfileNumber')
+        if not profile_number:
+            logging.info("No user profile number from Garmin : no gear data to fetch")
+            return points_list
+        gear_list = garmin_obj.get_gear(profile_number) or []
 
         for gear in gear_list:
+            if not (gear or {}).get("uuid"):
+                continue
             gear_stats = garmin_obj.get_gear_stats(gear["uuid"])
             if not gear_stats:
                 continue
@@ -1606,7 +1681,9 @@ def get_gear_data(date_str):
             logging.info(f"Success : Fetching Gear Stats for date {date_str}")
         return points_list
     except Exception as err:
-        logging.warning(f"Failed to fetch the gear data: {err}")
+        if is_transport_error(err):
+            raise
+        logging.error(f"Failed to fetch the gear data: {err}")
         return []
 
 def get_endurance_score(date_str):
@@ -1630,16 +1707,18 @@ def get_endurance_score(date_str):
 
 def get_blood_pressure(date_str):
     points_list = []
-    bp_all = garmin_obj.get_blood_pressure(date_str, date_str).get('measurementSummaries',[])
+    bp_all = (garmin_obj.get_blood_pressure(date_str, date_str) or {}).get('measurementSummaries') or []
     if len(bp_all) > 0:
-        bp_list = bp_all[0].get('measurements',[])
+        bp_list = (bp_all[0] or {}).get('measurements') or []
         for bp_measurement in bp_list:
+            if not bp_measurement:
+                continue
             data_fields = {
                 'Systolic': bp_measurement.get('systolic', None),
                 "Diastolic": bp_measurement.get('diastolic', None),
                 "Pulse": bp_measurement.get('pulse', None)
             }
-            if not all(value is None for value in data_fields.values()) and 'measurementTimestampGMT' in bp_measurement:
+            if not all(value is None for value in data_fields.values()) and bp_measurement.get('measurementTimestampGMT'):
                 points_list.append({
                     "measurement":  "BloodPressure",
                     "time": pytz.UTC.localize(datetime.strptime(bp_measurement['measurementTimestampGMT'], '%Y-%m-%dT%H:%M:%S.%f')),
@@ -1655,7 +1734,7 @@ def get_blood_pressure(date_str):
 
 def get_hydration(date_str):
     points_list = []
-    hydration_dict = garmin_obj.get_hydration_data(date_str)
+    hydration_dict = garmin_obj.get_hydration_data(date_str) or {}
     data_fields = {
         'ValueInML': hydration_dict.get('valueInML', None),
         "SweatLossInML": hydration_dict.get('sweatLossInML', None),
@@ -1684,14 +1763,16 @@ def get_solar_intensity(date_str):
         return points_list
 
     si_all = garmin_obj.get_device_solar_data(GARMIN_DEVICEID, date_str) or {}
-    if len(si_all.get('solarDailyDataDTOs', [])) > 0:
-        si_list = si_all['solarDailyDataDTOs'][0].get('solarInputReadings', [])
+    if len(si_all.get('solarDailyDataDTOs') or []) > 0:
+        si_list = (si_all['solarDailyDataDTOs'][0] or {}).get('solarInputReadings') or []
         for si_measurement in si_list:
+            if not si_measurement:
+                continue
             data_fields = {
                 'solarUtilization': si_measurement.get('solarUtilization', None),
                 'activityTimeGainMs': si_measurement.get('activityTimeGainMs', None),
             }
-            if not all(value is None for value in data_fields.values()) and 'readingTimestampGmt' in si_measurement:
+            if not all(value is None for value in data_fields.values()) and si_measurement.get('readingTimestampGmt'):
                 points_list.append({
                     "measurement":  "SolarIntensity",
                     "time": pytz.UTC.localize(datetime.strptime(si_measurement['readingTimestampGmt'], '%Y-%m-%dT%H:%M:%S.%f')),
@@ -1703,7 +1784,7 @@ def get_solar_intensity(date_str):
                 })
         logging.info(f"Success : Fetching Solar Intensity data for date {date_str}")
     if len(points_list) == 0:
-        logging.warning(f"No Solar Intensity data available for date {date_str}")
+        logging.info(f"No Solar Intensity data available for date {date_str}")
     return points_list
 
 # %%
@@ -1717,13 +1798,15 @@ def get_lifestyle_data(date_str):
         daily_logs = (journal_data or {}).get('dailyLogsReport') or []
         
         for log in daily_logs:
+            if not log:
+                continue
             behavior_name = log.get('name') or log.get('behavior')
             if not behavior_name:
                 continue
 
             category = log.get('category', 'UNKNOWN')
             log_status = log.get('logStatus')
-            details = log.get('details', [])
+            details = log.get('details') or []
             
             # status: 1 for YES, 0 for NO
             status = 1 if log_status == "YES" else 0
@@ -1732,7 +1815,7 @@ def get_lifestyle_data(date_str):
             value = 0.0
             if details:
                 for detail in details:
-                    amount = detail.get('amount')
+                    amount = (detail or {}).get('amount')
                     if amount is not None:
                         value += float(amount)
 
@@ -1756,15 +1839,27 @@ def get_lifestyle_data(date_str):
         logging.info(f"Success : Fetching Lifestyle Journaling data for date {date_str}")
 
     except Exception as e:
-        logging.warning(f"Failed to fetch Lifestyle Journaling data for date {date_str}: {e}")
+        if is_transport_error(e):
+            raise
+        logging.error(f"Failed to fetch Lifestyle Journaling data for date {date_str}: {e}")
     
     return points_list
 
 
 # %%
+def request_intraday_refresh(date_str):
+    """Ask Garmin to bring an archived date's intraday data back; its status, or "Unknown" if the request itself failed."""
+    try:
+        return (garmin_obj.request_reload(date_str) or {}).get("status", "Unknown")
+    except Exception as err:
+        if is_transport_error(err):
+            raise
+        logging.info(f"Intraday data refresh request failed for date {date_str}: {err}")
+        return "Unknown"
+
 def daily_fetch_write(date_str):
     if REQUEST_INTRADAY_DATA_REFRESH and (datetime.strptime(date_str, "%Y-%m-%d") <= (datetime.today() - timedelta(days=IGNORE_INTRADAY_DATA_REFRESH_DAYS))):
-        data_refresh_response = garmin_obj.connectapi(f"wellness-service/wellness/epoch/request/{date_str}", method="POST").get("status", "Unknown")
+        data_refresh_response = request_intraday_refresh(date_str)
         logging.info(f"Intraday data refresh request status: {data_refresh_response}")
         if data_refresh_response == "SUBMITTED":
             logging.info(f"Waiting 10 seconds for refresh request to process...")
@@ -1777,7 +1872,7 @@ def daily_fetch_write(date_str):
         elif data_refresh_response == "DENIED":
             logging.info(f"Daily refresh limit reached. Pausing script for 24 hours to ensure Intraday data fetching. Disable REQUEST_INTRADAY_DATA_REFRESH to avoid this!")
             time.sleep(86500)
-            data_refresh_response = garmin_obj.connectapi(f"wellness-service/wellness/epoch/request/{date_str}", method="POST").get("status", "Unknown")
+            data_refresh_response = request_intraday_refresh(date_str)
             logging.info(f"Intraday data refresh request status: {data_refresh_response}")
             logging.info(f"Waiting 10 seconds...")
             time.sleep(10)
@@ -1785,53 +1880,54 @@ def daily_fetch_write(date_str):
             logging.info(f"Refresh response is unknown!")
             time.sleep(5)
     if 'daily_avg' in FETCH_SELECTION:
-        write_points_to_influxdb(get_daily_stats(date_str))
+        write_points_to_influxdb(guarded('daily_avg', date_str, get_daily_stats, date_str))
     if 'sleep' in FETCH_SELECTION:
-        write_points_to_influxdb(get_sleep_data(date_str))
+        write_points_to_influxdb(guarded('sleep', date_str, get_sleep_data, date_str))
     if 'steps' in FETCH_SELECTION:
-        write_points_to_influxdb(get_intraday_steps(date_str))
+        write_points_to_influxdb(guarded('steps', date_str, get_intraday_steps, date_str))
     if 'heartrate' in FETCH_SELECTION:
-        write_points_to_influxdb(get_intraday_hr(date_str))
+        write_points_to_influxdb(guarded('heartrate', date_str, get_intraday_hr, date_str))
     if 'stress' in FETCH_SELECTION:
-        write_points_to_influxdb(get_intraday_stress(date_str))
+        write_points_to_influxdb(guarded('stress', date_str, get_intraday_stress, date_str))
     if 'breathing' in FETCH_SELECTION:
-        write_points_to_influxdb(get_intraday_br(date_str))
+        write_points_to_influxdb(guarded('breathing', date_str, get_intraday_br, date_str))
     if 'hrv' in FETCH_SELECTION:
-        write_points_to_influxdb(get_intraday_hrv(date_str))
+        write_points_to_influxdb(guarded('hrv', date_str, get_intraday_hrv, date_str))
     if 'fitness_age' in FETCH_SELECTION:
-        write_points_to_influxdb(get_fitness_age(date_str))
+        write_points_to_influxdb(guarded('fitness_age', date_str, get_fitness_age, date_str))
     if 'vo2' in FETCH_SELECTION:
-        write_points_to_influxdb(get_vo2_max(date_str))
+        write_points_to_influxdb(guarded('vo2', date_str, get_vo2_max, date_str))
     if 'race_prediction' in FETCH_SELECTION:
-        write_points_to_influxdb(get_race_predictions(date_str))
+        write_points_to_influxdb(guarded('race_prediction', date_str, get_race_predictions, date_str))
     if 'body_composition' in FETCH_SELECTION:
-        write_points_to_influxdb(get_body_composition(date_str))
+        write_points_to_influxdb(guarded('body_composition', date_str, get_body_composition, date_str))
     if 'lactate_threshold' in FETCH_SELECTION:
-        write_points_to_influxdb(get_lactate_threshold(date_str))
+        write_points_to_influxdb(guarded('lactate_threshold', date_str, get_lactate_threshold, date_str))
     if 'training_status' in FETCH_SELECTION:
-        write_points_to_influxdb(get_training_status(date_str))
+        write_points_to_influxdb(guarded('training_status', date_str, get_training_status, date_str))
     if 'training_readiness' in FETCH_SELECTION:
-        write_points_to_influxdb(get_training_readiness(date_str))
+        write_points_to_influxdb(guarded('training_readiness', date_str, get_training_readiness, date_str))
     if 'hill_score' in FETCH_SELECTION:
-        write_points_to_influxdb(get_hillscore(date_str))
+        write_points_to_influxdb(guarded('hill_score', date_str, get_hillscore, date_str))
     if 'endurance_score' in FETCH_SELECTION:
-        write_points_to_influxdb(get_endurance_score(date_str))
+        write_points_to_influxdb(guarded('endurance_score', date_str, get_endurance_score, date_str))
     if 'blood_pressure' in FETCH_SELECTION:
-        write_points_to_influxdb(get_blood_pressure(date_str))
+        write_points_to_influxdb(guarded('blood_pressure', date_str, get_blood_pressure, date_str))
     if 'hydration' in FETCH_SELECTION:
-        write_points_to_influxdb(get_hydration(date_str))
+        write_points_to_influxdb(guarded('hydration', date_str, get_hydration, date_str))
     if 'activity' in FETCH_SELECTION:
-        activity_summary_points_list, activity_with_gps_id_dict, strength_activity_id_dict = get_activity_summary(date_str)
+        activity_summary_points_list, activity_with_gps_id_dict, strength_activity_id_dict = guarded('activity', date_str, get_activity_summary, date_str) or ([], {}, {})
         write_points_to_influxdb(activity_summary_points_list)
-        write_points_to_influxdb(fetch_activity_GPS(activity_with_gps_id_dict))
+        for activity_id, activity_type in activity_with_gps_id_dict.items(): # one activity's broken file must not cost the others
+            write_points_to_influxdb(guarded(f'activity {activity_id} details', date_str, fetch_activity_GPS, {activity_id: activity_type}))
         if strength_activity_id_dict:
-            write_points_to_influxdb(get_strength_training_data(strength_activity_id_dict))
+            write_points_to_influxdb(guarded('activity strength sets', date_str, get_strength_training_data, strength_activity_id_dict))
     if 'solar_intensity' in FETCH_SELECTION:
-        write_points_to_influxdb(get_solar_intensity(date_str))
+        write_points_to_influxdb(guarded('solar_intensity', date_str, get_solar_intensity, date_str))
     if 'lifestyle' in FETCH_SELECTION:
-        write_points_to_influxdb(get_lifestyle_data(date_str))
+        write_points_to_influxdb(guarded('lifestyle', date_str, get_lifestyle_data, date_str))
     if 'gear' in FETCH_SELECTION:
-        write_points_to_influxdb(get_gear_data(date_str))
+        write_points_to_influxdb(guarded('gear', date_str, get_gear_data, date_str))
 
 
 # %%
@@ -1946,7 +2042,12 @@ if __name__ == "__main__":
             local_timediff = timedelta(hours=0)
         
         while True:
-            last_watch_sync_time_UTC = datetime.fromtimestamp(int(garmin_obj.get_device_last_used().get('lastUsedDeviceUploadTime')/1000)).astimezone(pytz.timezone("UTC"))
+            last_upload_ms = (garmin_obj.get_device_last_used() or {}).get('lastUsedDeviceUploadTime')
+            if not last_upload_ms:
+                logging.warning(f"No last upload time from Garmin : trying again in {UPDATE_INTERVAL_SECONDS} seconds")
+                time.sleep(UPDATE_INTERVAL_SECONDS)
+                continue
+            last_watch_sync_time_UTC = datetime.fromtimestamp(int(last_upload_ms/1000)).astimezone(pytz.timezone("UTC"))
             if last_influxdb_sync_time_UTC < last_watch_sync_time_UTC:
                 logging.info(f"Update found : Current watch sync time is {last_watch_sync_time_UTC} UTC")
                 failures_before = database_write_failures
