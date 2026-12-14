@@ -1,0 +1,1710 @@
+{
+  "uid": "pulseboard",
+  "title": "Pulseboard \u00b7 Measurements",
+  "schemaVersion": 41,
+  "version": 1,
+  "timezone": "browser",
+  "editable": false,
+  "refresh": "5m",
+  "time": {
+    "from": "now-1d",
+    "to": "now"
+  },
+  "tags": [
+    "pulseboard",
+    "private"
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "policy",
+        "label": "Source policy",
+        "type": "custom",
+        "query": "Both sources : both_sources,Oura preferred : oura_preferred,Garmin preferred : garmin_preferred",
+        "current": {
+          "text": "Both sources",
+          "value": "both_sources"
+        },
+        "options": [
+          {
+            "text": "Both sources",
+            "value": "both_sources",
+            "selected": true
+          },
+          {
+            "text": "Oura preferred",
+            "value": "oura_preferred",
+            "selected": false
+          },
+          {
+            "text": "Garmin preferred",
+            "value": "garmin_preferred",
+            "selected": false
+          }
+        ]
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Heart rate",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "pulseboard_postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 9
+      },
+      "description": "Provider measurement times. Points only; gaps are not interpolated. Source and collection remain visible.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "pulseboard_postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "WITH chosen AS (\n SELECT * FROM pulseboard.both_sources WHERE ${policy:sqlstring} = 'both_sources'\n UNION ALL SELECT * FROM pulseboard.oura_preferred WHERE ${policy:sqlstring} = 'oura_preferred'\n UNION ALL SELECT * FROM pulseboard.garmin_preferred WHERE ${policy:sqlstring} = 'garmin_preferred'\n) SELECT measured_at AS time, value, source || ':' || endpoint || ':' || metric AS metric FROM chosen WHERE kind='measurement' AND metric IN ('heart_rate') AND $__timeFilter(measured_at) ORDER BY time",
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bpm",
+          "custom": {
+            "drawStyle": "points",
+            "showPoints": "always",
+            "pointSize": 3,
+            "lineWidth": 0,
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^garmin:/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^oura:/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 2,
+      "title": "Steps \u00b7 daily totals by source",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "pulseboard_postgres"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 9
+      },
+      "description": "Provider calendar dates displayed at UTC midnight as chart coordinates; these are daily totals, not instant readings. Never summed across sources.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "pulseboard_postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "WITH chosen AS (\n SELECT * FROM pulseboard.both_sources WHERE ${policy:sqlstring} = 'both_sources'\n UNION ALL SELECT * FROM pulseboard.oura_preferred WHERE ${policy:sqlstring} = 'oura_preferred'\n UNION ALL SELECT * FROM pulseboard.garmin_preferred WHERE ${policy:sqlstring} = 'garmin_preferred'\n) SELECT day::timestamp AT TIME ZONE 'UTC' AS time, value, source || ':' || endpoint || ':' || metric AS metric FROM chosen WHERE kind='measurement' AND metric IN ('steps') AND day BETWEEN ($__timeFrom())::date AND ($__timeTo())::date ORDER BY time",
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "points",
+            "showPoints": "always",
+            "pointSize": 3,
+            "lineWidth": 0,
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^garmin:/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^oura:/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "title": "Sleep heart rate",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "pulseboard_postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 12,
+        "h": 9
+      },
+      "description": "Provider measurement times. Points only; gaps are not interpolated. Source and collection remain visible.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "pulseboard_postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "WITH chosen AS (\n SELECT * FROM pulseboard.both_sources WHERE ${policy:sqlstring} = 'both_sources'\n UNION ALL SELECT * FROM pulseboard.oura_preferred WHERE ${policy:sqlstring} = 'oura_preferred'\n UNION ALL SELECT * FROM pulseboard.garmin_preferred WHERE ${policy:sqlstring} = 'garmin_preferred'\n) SELECT measured_at AS time, value, source || ':' || endpoint || ':' || metric AS metric FROM chosen WHERE kind='measurement' AND metric IN ('heart_rate_sleep','heart_rate_sleep_average') AND $__timeFilter(measured_at) ORDER BY time",
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bpm",
+          "custom": {
+            "drawStyle": "points",
+            "showPoints": "always",
+            "pointSize": 3,
+            "lineWidth": 0,
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^garmin:/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^oura:/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "title": "HRV \u00b7 sleep and daytime",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "pulseboard_postgres"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 9,
+        "w": 12,
+        "h": 9
+      },
+      "description": "Provider measurement times. Points only; gaps are not interpolated. Source and collection remain visible.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "pulseboard_postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "WITH chosen AS (\n SELECT * FROM pulseboard.both_sources WHERE ${policy:sqlstring} = 'both_sources'\n UNION ALL SELECT * FROM pulseboard.oura_preferred WHERE ${policy:sqlstring} = 'oura_preferred'\n UNION ALL SELECT * FROM pulseboard.garmin_preferred WHERE ${policy:sqlstring} = 'garmin_preferred'\n) SELECT measured_at AS time, value, source || ':' || endpoint || ':' || metric AS metric FROM chosen WHERE kind='measurement' AND metric IN ('hrv_sleep','hrv_sleep_average','hrv') AND $__timeFilter(measured_at) ORDER BY time",
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "drawStyle": "points",
+            "showPoints": "always",
+            "pointSize": 3,
+            "lineWidth": 0,
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^garmin:/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^oura:/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "title": "Respiration",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "pulseboard_postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 18,
+        "w": 12,
+        "h": 9
+      },
+      "description": "Provider measurement times. Points only; gaps are not interpolated. Source and collection remain visible.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "pulseboard_postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "WITH chosen AS (\n SELECT * FROM pulseboard.both_sources WHERE ${policy:sqlstring} = 'both_sources'\n UNION ALL SELECT * FROM pulseboard.oura_preferred WHERE ${policy:sqlstring} = 'oura_preferred'\n UNION ALL SELECT * FROM pulseboard.garmin_preferred WHERE ${policy:sqlstring} = 'garmin_preferred'\n) SELECT measured_at AS time, value, source || ':' || endpoint || ':' || metric AS metric FROM chosen WHERE kind='measurement' AND metric IN ('respiration','respiration_sleep','respiration_sleep_average') AND $__timeFilter(measured_at) ORDER BY time",
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix:breaths/min",
+          "custom": {
+            "drawStyle": "points",
+            "showPoints": "always",
+            "pointSize": 3,
+            "lineWidth": 0,
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^garmin:/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^oura:/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 6,
+      "title": "SpO\u2082 \u00b7 daily and sleep averages",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "pulseboard_postgres"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 18,
+        "w": 12,
+        "h": 9
+      },
+      "description": "Provider calendar dates displayed at UTC midnight as chart coordinates; these are daily totals, not instant readings. Never summed across sources.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "pulseboard_postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "WITH chosen AS (\n SELECT * FROM pulseboard.both_sources WHERE ${policy:sqlstring} = 'both_sources'\n UNION ALL SELECT * FROM pulseboard.oura_preferred WHERE ${policy:sqlstring} = 'oura_preferred'\n UNION ALL SELECT * FROM pulseboard.garmin_preferred WHERE ${policy:sqlstring} = 'garmin_preferred'\n) SELECT day::timestamp AT TIME ZONE 'UTC' AS time, value, source || ':' || endpoint || ':' || metric AS metric FROM chosen WHERE kind='measurement' AND metric IN ('spo2_sleep_average','spo2_daily_average') AND day BETWEEN ($__timeFrom())::date AND ($__timeTo())::date ORDER BY time",
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "drawStyle": "points",
+            "showPoints": "always",
+            "pointSize": 3,
+            "lineWidth": 0,
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^garmin:/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^oura:/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 7,
+      "title": "Temperature deviation \u00b7 \u00b0C",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "pulseboard_postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 27,
+        "w": 12,
+        "h": 9
+      },
+      "description": "Provider calendar dates displayed at UTC midnight as chart coordinates; these are daily totals, not instant readings. Never summed across sources.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "pulseboard_postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "WITH chosen AS (\n SELECT * FROM pulseboard.both_sources WHERE ${policy:sqlstring} = 'both_sources'\n UNION ALL SELECT * FROM pulseboard.oura_preferred WHERE ${policy:sqlstring} = 'oura_preferred'\n UNION ALL SELECT * FROM pulseboard.garmin_preferred WHERE ${policy:sqlstring} = 'garmin_preferred'\n) SELECT day::timestamp AT TIME ZONE 'UTC' AS time, value, source || ':' || endpoint || ':' || metric AS metric FROM chosen WHERE kind='measurement' AND metric IN ('temperature_deviation') AND day BETWEEN ($__timeFrom())::date AND ($__timeTo())::date ORDER BY time",
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "custom": {
+            "drawStyle": "points",
+            "showPoints": "always",
+            "pointSize": 3,
+            "lineWidth": 0,
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^garmin:/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^oura:/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "title": "Session heart rate",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "pulseboard_postgres"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 27,
+        "w": 12,
+        "h": 9
+      },
+      "description": "Provider measurement times. Points only; gaps are not interpolated. Source and collection remain visible.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "pulseboard_postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "WITH chosen AS (\n SELECT * FROM pulseboard.both_sources WHERE ${policy:sqlstring} = 'both_sources'\n UNION ALL SELECT * FROM pulseboard.oura_preferred WHERE ${policy:sqlstring} = 'oura_preferred'\n UNION ALL SELECT * FROM pulseboard.garmin_preferred WHERE ${policy:sqlstring} = 'garmin_preferred'\n) SELECT measured_at AS time, value, source || ':' || endpoint || ':' || metric AS metric FROM chosen WHERE kind='measurement' AND metric IN ('heart_rate_session') AND $__timeFilter(measured_at) ORDER BY time",
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bpm",
+          "custom": {
+            "drawStyle": "points",
+            "showPoints": "always",
+            "pointSize": 3,
+            "lineWidth": 0,
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^garmin:/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^oura:/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 9,
+      "title": "Sleep timing \u00b7 provider timestamps",
+      "type": "table",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "pulseboard_postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 36,
+        "w": 12,
+        "h": 9
+      },
+      "description": "",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "pulseboard_postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "WITH chosen AS (\n SELECT * FROM pulseboard.both_sources WHERE ${policy:sqlstring} = 'both_sources'\n UNION ALL SELECT * FROM pulseboard.oura_preferred WHERE ${policy:sqlstring} = 'oura_preferred'\n UNION ALL SELECT * FROM pulseboard.garmin_preferred WHERE ${policy:sqlstring} = 'garmin_preferred'\n) SELECT source, record_id, day, field, text_value AS provider_timestamp FROM chosen WHERE field IN ('bedtime_start','bedtime_end','sleepStartTimestampGMT','sleepEndTimestampGMT') AND day BETWEEN ($__timeFrom())::date AND ($__timeTo())::date ORDER BY day DESC,source",
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "points",
+            "showPoints": "always",
+            "pointSize": 3,
+            "lineWidth": 0,
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "source"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "garmin": {
+                        "text": "Garmin",
+                        "color": "#5794F2",
+                        "index": 0
+                      },
+                      "oura": {
+                        "text": "Oura",
+                        "color": "#FF9830",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 10,
+      "title": "Latest measurements \u00b7 last 15 minutes",
+      "type": "table",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "pulseboard_postgres"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 36,
+        "w": 12,
+        "h": 9
+      },
+      "description": "Explicit measurement-time window (now \u2212 15 minutes, now]. Nulls and untimed daily aggregates excluded. Ties: source then endpoint and record ID, alphabetically.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "pulseboard_postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "SELECT measured_at, source, endpoint, metric, value, unit, provider_id FROM pulseboard.latest_15_minutes WHERE kind='measurement' ORDER BY measured_at DESC",
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "points",
+            "showPoints": "always",
+            "pointSize": 3,
+            "lineWidth": 0,
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "source"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "garmin": {
+                        "text": "Garmin",
+                        "color": "#5794F2",
+                        "index": 0
+                      },
+                      "oura": {
+                        "text": "Oura",
+                        "color": "#FF9830",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "title": "Activities \u00b7 independent provider records",
+      "type": "table",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "pulseboard_postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 45,
+        "w": 12,
+        "h": 9
+      },
+      "description": "",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "pulseboard_postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "SELECT source, provider_id, measured_at, day, COALESCE(body->>'activity',body->'activityType'->>'typeKey') AS activity, COALESCE(body->>'label',body->>'activityName') AS label, body->>'distance' AS distance_m FROM pulseboard.records WHERE NOT deleted AND ((source='oura' AND endpoint='workout') OR (source='garmin' AND endpoint='activity')) AND day BETWEEN ($__timeFrom())::date AND ($__timeTo())::date ORDER BY measured_at DESC",
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "points",
+            "showPoints": "always",
+            "pointSize": 3,
+            "lineWidth": 0,
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "source"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "garmin": {
+                        "text": "Garmin",
+                        "color": "#5794F2",
+                        "index": 0
+                      },
+                      "oura": {
+                        "text": "Oura",
+                        "color": "#FF9830",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 12,
+      "title": "Collection status",
+      "type": "table",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "pulseboard_postgres"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 45,
+        "w": 12,
+        "h": 9
+      },
+      "description": "HTTP 403 can mean denied consent or an expired Oura subscription; 404 may indicate unavailable collection. No account data is fabricated.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "pulseboard_postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "SELECT endpoint, next_day, full_synced_at, checked_at, status FROM pulseboard.sync_state ORDER BY endpoint",
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "points",
+            "showPoints": "always",
+            "pointSize": 3,
+            "lineWidth": 0,
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "source"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "garmin": {
+                        "text": "Garmin",
+                        "color": "#5794F2",
+                        "index": 0
+                      },
+                      "oura": {
+                        "text": "Oura",
+                        "color": "#FF9830",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 13,
+      "title": "Tags and sessions",
+      "type": "table",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "pulseboard_postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 54,
+        "w": 12,
+        "h": 9
+      },
+      "description": "",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "pulseboard_postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "SELECT source,endpoint,provider_id,day,body FROM pulseboard.records WHERE NOT deleted AND endpoint IN ('enhanced_tag','tag','session') AND day BETWEEN ($__timeFrom())::date AND ($__timeTo())::date ORDER BY day DESC LIMIT 200",
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "points",
+            "showPoints": "always",
+            "pointSize": 3,
+            "lineWidth": 0,
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "source"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "garmin": {
+                        "text": "Garmin",
+                        "color": "#5794F2",
+                        "index": 0
+                      },
+                      "oura": {
+                        "text": "Oura",
+                        "color": "#FF9830",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 14,
+      "title": "Devices",
+      "type": "table",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "pulseboard_postgres"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 54,
+        "w": 12,
+        "h": 9
+      },
+      "description": "",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "pulseboard_postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "SELECT source,endpoint,provider_id,body FROM pulseboard.records WHERE NOT deleted AND endpoint IN ('ring_configuration','get_device_last_used') ORDER BY source,provider_id",
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "drawStyle": "points",
+            "showPoints": "always",
+            "pointSize": 3,
+            "lineWidth": 0,
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "source"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "garmin": {
+                        "text": "Garmin",
+                        "color": "#5794F2",
+                        "index": 0
+                      },
+                      "oura": {
+                        "text": "Oura",
+                        "color": "#FF9830",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 15,
+      "title": "Daily heart rate \u00b7 resting, minimum and maximum",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "pulseboard_postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 63,
+        "w": 12,
+        "h": 9
+      },
+      "description": "Provider daily summaries plotted on their calendar dates at UTC midnight; chart coordinates are not individual measurement times. Sources remain separate.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "pulseboard_postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "WITH chosen AS (\n SELECT * FROM pulseboard.both_sources WHERE ${policy:sqlstring} = 'both_sources'\n UNION ALL SELECT * FROM pulseboard.oura_preferred WHERE ${policy:sqlstring} = 'oura_preferred'\n UNION ALL SELECT * FROM pulseboard.garmin_preferred WHERE ${policy:sqlstring} = 'garmin_preferred'\n) SELECT day::timestamp AT TIME ZONE 'UTC' AS time, value, source || ':' || endpoint || ':' || metric AS metric FROM chosen WHERE kind='measurement' AND metric IN ('resting_heart_rate','heart_rate_daily_minimum','heart_rate_daily_maximum') AND day BETWEEN ($__timeFrom())::date AND ($__timeTo())::date ORDER BY time",
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bpm",
+          "custom": {
+            "drawStyle": "points",
+            "showPoints": "always",
+            "pointSize": 3,
+            "lineWidth": 0,
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^garmin:/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^oura:/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 16,
+      "title": "Steps \u00b7 interval counts",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "pulseboard_postgres"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 63,
+        "w": 12,
+        "h": 9
+      },
+      "description": "Provider measurement times. Points only; gaps are not interpolated. Source and collection remain visible.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "pulseboard_postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "WITH chosen AS (\n SELECT * FROM pulseboard.both_sources WHERE ${policy:sqlstring} = 'both_sources'\n UNION ALL SELECT * FROM pulseboard.oura_preferred WHERE ${policy:sqlstring} = 'oura_preferred'\n UNION ALL SELECT * FROM pulseboard.garmin_preferred WHERE ${policy:sqlstring} = 'garmin_preferred'\n) SELECT measured_at AS time, value, source || ':' || endpoint || ':' || metric AS metric FROM chosen WHERE kind='measurement' AND metric IN ('steps_interval') AND $__timeFilter(measured_at) ORDER BY time",
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "points",
+            "showPoints": "always",
+            "pointSize": 3,
+            "lineWidth": 0,
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^garmin:/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^oura:/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 17,
+      "title": "Workout heart rate \u00b7 average and maximum",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "pulseboard_postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 72,
+        "w": 12,
+        "h": 9
+      },
+      "description": "Provider measurement times. Points only; gaps are not interpolated. Source and collection remain visible.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "pulseboard_postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "WITH chosen AS (\n SELECT * FROM pulseboard.both_sources WHERE ${policy:sqlstring} = 'both_sources'\n UNION ALL SELECT * FROM pulseboard.oura_preferred WHERE ${policy:sqlstring} = 'oura_preferred'\n UNION ALL SELECT * FROM pulseboard.garmin_preferred WHERE ${policy:sqlstring} = 'garmin_preferred'\n) SELECT measured_at AS time, value, source || ':' || endpoint || ':' || metric AS metric FROM chosen WHERE kind='measurement' AND metric IN ('heart_rate_workout_average','heart_rate_workout_maximum') AND $__timeFilter(measured_at) ORDER BY time",
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bpm",
+          "custom": {
+            "drawStyle": "points",
+            "showPoints": "always",
+            "pointSize": 3,
+            "lineWidth": 0,
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^garmin:/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^oura:/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 18,
+      "title": "Workout distance",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "pulseboard_postgres"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 72,
+        "w": 12,
+        "h": 9
+      },
+      "description": "Provider measurement times. Points only; gaps are not interpolated. Source and collection remain visible.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "pulseboard_postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "WITH chosen AS (\n SELECT * FROM pulseboard.both_sources WHERE ${policy:sqlstring} = 'both_sources'\n UNION ALL SELECT * FROM pulseboard.oura_preferred WHERE ${policy:sqlstring} = 'oura_preferred'\n UNION ALL SELECT * FROM pulseboard.garmin_preferred WHERE ${policy:sqlstring} = 'garmin_preferred'\n) SELECT measured_at AS time, value, source || ':' || endpoint || ':' || metric AS metric FROM chosen WHERE kind='measurement' AND metric IN ('workout_distance') AND $__timeFilter(measured_at) ORDER BY time",
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "lengthm",
+          "custom": {
+            "drawStyle": "points",
+            "showPoints": "always",
+            "pointSize": 3,
+            "lineWidth": 0,
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^garmin:/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^oura:/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 19,
+      "title": "Workout duration",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "pulseboard_postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 81,
+        "w": 12,
+        "h": 9
+      },
+      "description": "Provider measurement times. Points only; gaps are not interpolated. Source and collection remain visible.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "pulseboard_postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "WITH chosen AS (\n SELECT * FROM pulseboard.both_sources WHERE ${policy:sqlstring} = 'both_sources'\n UNION ALL SELECT * FROM pulseboard.oura_preferred WHERE ${policy:sqlstring} = 'oura_preferred'\n UNION ALL SELECT * FROM pulseboard.garmin_preferred WHERE ${policy:sqlstring} = 'garmin_preferred'\n) SELECT measured_at AS time, value, source || ':' || endpoint || ':' || metric AS metric FROM chosen WHERE kind='measurement' AND metric IN ('workout_duration','workout_moving_duration','workout_elapsed_duration') AND $__timeFilter(measured_at) ORDER BY time",
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "points",
+            "showPoints": "always",
+            "pointSize": 3,
+            "lineWidth": 0,
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^garmin:/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^oura:/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 20,
+      "title": "Session HRV",
+      "type": "timeseries",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "pulseboard_postgres"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 81,
+        "w": 12,
+        "h": 9
+      },
+      "description": "Provider measurement times. Points only; gaps are not interpolated. Source and collection remain visible.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "pulseboard_postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "WITH chosen AS (\n SELECT * FROM pulseboard.both_sources WHERE ${policy:sqlstring} = 'both_sources'\n UNION ALL SELECT * FROM pulseboard.oura_preferred WHERE ${policy:sqlstring} = 'oura_preferred'\n UNION ALL SELECT * FROM pulseboard.garmin_preferred WHERE ${policy:sqlstring} = 'garmin_preferred'\n) SELECT measured_at AS time, value, source || ':' || endpoint || ':' || metric AS metric FROM chosen WHERE kind='measurement' AND metric IN ('hrv_session') AND $__timeFilter(measured_at) ORDER BY time",
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "drawStyle": "points",
+            "showPoints": "always",
+            "pointSize": 3,
+            "lineWidth": 0,
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^garmin:/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^oura:/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    }
+  ],
+  "links": [
+    {
+      "type": "link",
+      "title": "Estimates and sleep detail",
+      "url": "/d/pulseboard-details",
+      "keepTime": true,
+      "includeVars": false
+    },
+    {
+      "type": "link",
+      "title": "All collected data",
+      "url": "/d/pulseboard-data",
+      "keepTime": true,
+      "includeVars": false
+    }
+  ]
+}

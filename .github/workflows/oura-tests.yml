@@ -1,0 +1,84 @@
+name: Test optional Oura integration
+
+on:
+  pull_request:
+    paths:
+      - 'src/garmin_grafana/**'
+      - 'pulseboard/**'
+      - 'tests/**'
+      - 'docs/oura-openapi.json'
+      - 'compose.yml'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/oura-tests.yml'
+  push:
+    paths:
+      - 'src/garmin_grafana/**'
+      - 'pulseboard/**'
+      - 'tests/**'
+      - 'docs/oura-openapi.json'
+      - 'compose.yml'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/oura-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17.7-bookworm
+        env:
+          POSTGRES_DB: pulseboard_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - '127.0.0.1:5432:5432'
+        options: >-
+          --health-cmd 'pg_isready -U postgres -d pulseboard_test'
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_PORT: '5432'
+      POSTGRES_DATABASE: pulseboard_test
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ''
+      POSTGRES_SSLMODE: disable
+      # These roles exist only in the disposable CI database.
+      INGEST_PASSWORD: ingest-test-only
+      READER_PASSWORD: reader-test-only
+      PULSEBOARD_SCHEMA: pulseboard/sql/schema.sql
+      PULSEBOARD_TEST_DSN: host=127.0.0.1 user=postgres dbname=pulseboard_test
+      PYTHONPATH: src:.
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: '3.13'
+      - run: uv sync --locked
+      - run: uv run python -m garmin_grafana.pulseboard_init
+      - run: uv run python -m unittest discover -s tests -v
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux/amd64, linux/arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v5
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          push: false

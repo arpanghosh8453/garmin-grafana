@@ -1,0 +1,19 @@
+apiVersion: 1
+datasources:
+  - name: Pulseboard PostgreSQL (read only)
+    uid: pulseboard_postgres
+    type: grafana-postgresql-datasource
+    access: proxy
+    url: $POSTGRES_HOST:$POSTGRES_PORT
+    user: pulseboard_reader
+    isDefault: true
+    editable: false
+    secureJsonData:
+      password: $READER_PASSWORD
+    jsonData:
+      database: $POSTGRES_DATABASE
+      sslmode: $POSTGRES_SSLMODE
+      tlsConfigurationMethod: file-path
+      sslRootCertFile: /etc/ssl/certs/ca-certificates.crt
+      postgresVersion: 1700
+      timescaledb: false

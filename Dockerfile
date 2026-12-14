@@ -21,10 +21,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-RUN groupadd --gid 1000 appuser && useradd --uid 1000 --gid appuser --shell /bin/bash --create-home appuser
+RUN groupadd --gid 1000 appuser && useradd --uid 1000 --gid appuser --shell /bin/bash --create-home appuser \
+ && install -d -o appuser -g appuser /home/appuser/.garminconnect
 
 COPY --chown=appuser:appuser --from=build /app/.venv /app/.venv
 COPY --chown=appuser:appuser src /app/
+COPY --chown=appuser:appuser pulseboard/sql /app/pulseboard/sql
 
 USER appuser
 

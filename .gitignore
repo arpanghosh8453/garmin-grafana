@@ -8,3 +8,10 @@ src/garmin_grafana.egg-info/requires.txt
 src/garmin_grafana.egg-info/SOURCES.txt
 src/garmin_grafana.egg-info/top_level.txt
 __pycache__
+.env*
+.venv/
+pulseboard/secrets/
+
+pulseboard/public-site/
+pulseboard/*-dns.md
+/*.pdf

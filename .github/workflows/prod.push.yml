@@ -6,14 +6,13 @@ on:
       - main
       - auth-fix
     paths:
-      - 'src/garmin_grafana/garmin_fetch.py'
-      - 'src/garmin_grafana/influxdb_exporter.py'
-      - 'src/garmin_grafana/garmin_bulk_importer.py'
-      - 'src/garmin_grafana/fit_activity_importer.py'
-      - 'src/garmin_grafana/__init__.py'
+      - 'src/garmin_grafana/**'
+      - 'pulseboard/sql/**'
       - 'compose-example.yml'
+      - 'compose.yml'
       - 'pyproject.toml'
       - 'Dockerfile'
+      - '.dockerignore'
       - '.python-version'
       - 'uv.lock'
       - '.github/workflows/prod.push.yml'
@@ -52,7 +51,7 @@ jobs:
         uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v2
+        uses: docker/setup-buildx-action@v3
 
       - name: Resolve Image Tag From Branch
         run: |

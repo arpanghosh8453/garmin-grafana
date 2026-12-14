@@ -179,7 +179,7 @@ def garmin_login():
             garmin = Garmin()
             garmin.login(token_store)
             logging.info("Login to Garmin Connect successful using stored session tokens.")
-            return garmin
+            return record_for_pulseboard(garmin)
         except (GarminConnectConnectionError, GarminConnectTooManyRequestsError) as err:
             # Since garminconnect 0.3.21 a rejected token is always a GarminConnectAuthenticationError;
             # these two mean a network/server problem or a rate limit. The stored tokens are still good,
@@ -216,6 +216,13 @@ def garmin_login():
         logging.error(str(err))
         raise Exception("Garmin login failed after credential/MFA attempt")
 
+    return record_for_pulseboard(garmin)
+
+
+def record_for_pulseboard(garmin):
+    if DATABASE_BACKEND == 'postgres' and os.getenv('PULSEBOARD_RECORD_RAW') == 'true':
+        from garmin_grafana.garmin_recording import GarminRecorder
+        return GarminRecorder(garmin, influxdbclient)
     return garmin
 
 
@@ -291,6 +298,9 @@ def guarded(metric, date_str, fetch, *args):
     try:
         return fetch(*args)
     except Exception as err:
+        if DATABASE_BACKEND == 'postgres' and isinstance(err, psycopg.Error):
+            global database_write_failures
+            database_write_failures += 1
         if is_transport_error(err):
             raise
         if is_no_data(err):

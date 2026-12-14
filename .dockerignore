@@ -1,0 +1,11 @@
+.git
+.env*
+.venv
+**/__pycache__
+garminconnect-tokens
+pulseboard/secrets
+override-default-vars.env
+
+pulseboard/public-site
+pulseboard/*-dns.md
+/*.pdf

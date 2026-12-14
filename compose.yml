@@ -1,0 +1,120 @@
+name: pulseboard
+
+x-collector: &collector
+  build: .
+  image: pulseboard-collector:local
+  restart: unless-stopped
+  environment: &database
+    DATABASE_BACKEND: postgres
+    POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+    POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+    POSTGRES_DATABASE: ${POSTGRES_DATABASE:-pulseboard}
+    POSTGRES_USER: pulseboard_ingest
+    POSTGRES_PASSWORD: ${INGEST_PASSWORD:?Run python3 pulseboard/setup.py}
+    POSTGRES_SSLMODE: ${POSTGRES_SSLMODE:-disable}
+    PGSSLROOTCERT: /etc/ssl/certs/ca-certificates.crt
+    PYTHONPATH: /app
+  depends_on:
+    init:
+      condition: service_completed_successfully
+
+services:
+  postgres:
+    image: postgres:17.7-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DATABASE:-pulseboard}
+      POSTGRES_USER: ${POSTGRES_ADMIN_USER:-pulseboard_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?Run python3 pulseboard/setup.py}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  init:
+    <<: *collector
+    restart: 'no'
+    command: [python, -m, garmin_grafana.pulseboard_init]
+    environment:
+      <<: *database
+      POSTGRES_USER: ${POSTGRES_ADMIN_USER:-pulseboard_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?Run python3 pulseboard/setup.py}
+      INGEST_PASSWORD: ${INGEST_PASSWORD:?Run python3 pulseboard/setup.py}
+      READER_PASSWORD: ${READER_PASSWORD:?Run python3 pulseboard/setup.py}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  garmin:
+    <<: *collector
+    profiles: [garmin]
+    stdin_open: true
+    tty: true
+    volumes:
+      - garmin_tokens:/home/appuser/.garminconnect
+    environment:
+      <<: *database
+      PULSEBOARD_RECORD_RAW: 'true'
+      USER_TIMEZONE: ${USER_TIMEZONE:-UTC}
+      FETCH_SELECTION: ${FETCH_SELECTION:-daily_avg,sleep,steps,heartrate,stress,breathing,hrv,fitness_age,vo2,activity,race_prediction,body_composition,lifestyle,lactate_threshold,blood_pressure,hydration,solar_intensity,gear,training_status,training_readiness,hill_score,endurance_score}
+
+  oura:
+    <<: *collector
+    profiles: [oura]
+    command: [python, -m, garmin_grafana.oura, run]
+    environment:
+      <<: *database
+      OURA_CLIENT_ID: ${OURA_CLIENT_ID:-}
+      OURA_CLIENT_SECRET: ${OURA_CLIENT_SECRET:-}
+      OURA_REDIRECT_URI: ${OURA_REDIRECT_URI:-http://localhost:8088/callback}
+      OURA_START_DATE: ${OURA_START_DATE:-2013-01-01}
+      OURA_SYNC_SECONDS: ${OURA_SYNC_SECONDS:-900}
+
+  grafana:
+    image: grafana/grafana:13.2.5
+    restart: unless-stopped
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Run python3 pulseboard/setup.py}
+      GF_USERS_ALLOW_SIGN_UP: 'false'
+      GF_AUTH_ANONYMOUS_ENABLED: 'false'
+      GF_SECURITY_COOKIE_SECURE: 'true'
+      GF_ANALYTICS_REPORTING_ENABLED: 'false'
+      GF_ANALYTICS_CHECK_FOR_UPDATES: 'false'
+      GF_SERVER_ROOT_URL: ${PULSEBOARD_URL:-https://localhost:8443}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/provisioning/dashboards/pulseboard.json
+      POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+      POSTGRES_DATABASE: ${POSTGRES_DATABASE:-pulseboard}
+      POSTGRES_SSLMODE: ${POSTGRES_SSLMODE:-disable}
+      READER_PASSWORD: ${READER_PASSWORD:?Run python3 pulseboard/setup.py}
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./pulseboard/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./pulseboard/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+
+  https:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    depends_on: [grafana]
+    ports:
+      - '127.0.0.1:8443:443'
+    environment:
+      PULSEBOARD_HOST: ${PULSEBOARD_HOST:-localhost}
+    volumes:
+      - ./pulseboard/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  postgres_data:
+  grafana_data:
+  garmin_tokens:
+  caddy_data:
+  caddy_config:

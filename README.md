@@ -373,3 +373,10 @@ Too complicated to self host just to see your FIT file activity data? What about
 ## Star History
 
 [![Star History Chart](https://api.star-history.com/svg?repos=arpanghosh8453/garmin-grafana&type=Date)](https://www.star-history.com/#arpanghosh8453/garmin-grafana&Date)
+
+## Optional Oura integration
+
+For Oura V2 collection alongside Garmin in PostgreSQL, see [the optional setup](docs/pulseboard.md)
+and [Oura API coverage](docs/oura-inventory.md). It preserves original API documents and each
+provider’s measurements separately. Oura collection is opt-in; existing Garmin/InfluxDB installations
+need no Oura account or credentials.
