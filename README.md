@@ -208,6 +208,28 @@ You can store the data in PostgreSQL (or TimescaleDB) instead of InfluxDB. The c
 
 ✅ Want this dashboard in **Imperial units** instead of **metric units**? I can't maintain two separate dashboards at the same time but here is an [excellent step-by-step guide](https://github.com/arpanghosh8453/garmin-grafana/issues/27#issuecomment-2817081738) on how you can do it yourself on your dashboard! Also, If you prefer 24 hours time format instead of 12 hour with AM/PM, you can remove `GF_DATE_FORMATS_*` ENV variables from the `compose.yml` file.
 
+## Refresh on demand (optional)
+
+The script checks the watch's last upload every `UPDATE_INTERVAL_SECONDS` (5 minutes by default) and fetches the data between its last InfluxDB point and that upload. With `REFRESH_TRIGGER_PORT` set, another tool (a dashboard button, a home automation, a shortcut on your phone) can ask for an immediate refetch of yesterday and today instead of waiting for the next check. Useful just after the watch synced to the Garmin Connect app.
+
+| Variable | Default | Description |
+|---|---|---|
+| `REFRESH_TRIGGER_PORT` | unset | Port to listen on, e.g. `8080`. Unset: no listener, nothing changes. Only used with the automatic periodic update (not the historical bulk update). |
+| `REFRESH_TRIGGER_TOKEN` | unset | When set, a request must send the header `Authorization: Bearer <token>`, otherwise it gets `401`. Set it whenever the port can be reached by anything other than the tool you trust. |
+| `REFRESH_TRIGGER_MIN_INTERVAL_SECONDS` | `60` | A request within this many seconds of the last refresh gets that refresh's result back without fetching again, so repeated clicks don't use up the API rate limit. |
+
+`POST /refresh` (no body) refetches today and yesterday — all the measurements in `FETCH_SELECTION`, as the regular update does — writes them to InfluxDB, then answers:
+
+- `200` with `{"status": "ok"}` once the data is written (the request waits for the fetch, up to 5 minutes);
+- `500` with `{"status": "error"}` if the fetch failed (see the logs), `504` with `{"status": "timeout"}` if it took longer than 5 minutes;
+- `401` for a missing or wrong token, `405` for a `GET`, `404` for any other path.
+
+Requests that arrive while a refresh is running share it. The fetch runs in the main loop, between the scheduled updates, so it never overlaps with one. Remember to publish the port (for example `ports: - '8080:8080'` in `compose.yml`) if the caller is outside the container's network. Example:
+
+```bash
+curl -X POST -H "Authorization: Bearer $REFRESH_TRIGGER_TOKEN" http://localhost:8080/refresh
+```
+
 ### Collecting periodic watch battery levels
 
 Unfortunately, Garmin Connect does not sync the device battery level (possibly due to infrequent passive syncing intervals). Hence, it's not possible to get the watch's battery data directly using this setup. However, I have found an alternative, which requires a lot of additional setup (out of the scope for this project - but I will give a brief walkthrough).

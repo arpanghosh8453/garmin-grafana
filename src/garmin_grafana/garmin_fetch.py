@@ -1,7 +1,8 @@
 # %%
 import traceback
 import re
-import base64, requests, time, pytz, logging, os, sys, dotenv, io, zipfile
+import base64, requests, time, pytz, logging, os, sys, dotenv, io, zipfile, threading, hmac, json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from fitparse import FitFile, FitParseError
 from datetime import datetime, timedelta
 from influxdb import InfluxDBClient
@@ -69,6 +70,10 @@ MAX_CONSECUTIVE_500_ERRORS = int(os.getenv("MAX_CONSECUTIVE_500_ERRORS", 10)) # 
 INFLUXDB_ENDPOINT_IS_HTTP = False if os.getenv("INFLUXDB_ENDPOINT_IS_HTTP") in ['False','false','FALSE','f','F','no','No','NO','0'] else True # optional
 GARMIN_DEVICENAME_AUTOMATIC = False if GARMIN_DEVICENAME != "Unknown" else True # optional
 UPDATE_INTERVAL_SECONDS = int(os.getenv("UPDATE_INTERVAL_SECONDS", 300)) # optional
+REFRESH_TRIGGER_PORT = os.environ.get("REFRESH_TRIGGER_PORT") or "" # optional, e.g. 8080 : listen for POST /refresh to fetch the recent data right away (only with the automatic update). Unset : no listener
+REFRESH_TRIGGER_TOKEN = os.environ.get("REFRESH_TRIGGER_TOKEN") or "" # optional, when set a refresh request must send "Authorization: Bearer <token>"
+REFRESH_TRIGGER_MIN_INTERVAL_SECONDS = int(os.environ.get("REFRESH_TRIGGER_MIN_INTERVAL_SECONDS") or 60) # a request within this many seconds of the last refresh gets its result without fetching again
+REFRESH_TRIGGER_TIMEOUT_SECONDS = 300 # how long a refresh request waits for the fetch to finish
 FETCH_SELECTION = os.getenv("FETCH_SELECTION", "daily_avg,sleep,steps,heartrate,stress,breathing,hrv,fitness_age,vo2,activity,race_prediction,body_composition,lifestyle") # additional available values are lactate_threshold,training_status,training_readiness,hill_score,endurance_score,blood_pressure,hydration,solar_intensity,cycling_dynamics,gear which you can add to the list seperated by , without any space
 ACTIVITY_TYPE_FILTER = [t.strip().lower() for t in os.getenv("ACTIVITY_TYPE_FILTER", "").split(",") if t.strip()] # optional, comma-separated list of activity typeKeys to import only specific activity types. Leave empty to import all. Known typeKeys: running,treadmill_running,indoor_running,cycling,indoor_cycling,road_biking,mountain_biking,walking,hiking,mountaineering,strength_training,hiit,indoor_cardio,elliptical,lap_swimming,open_water_swimming,rock_climbing,indoor_climbing,tennis_v2,kayaking_v2,boating_v2,multi_sport,other
 LACTATE_THRESHOLD_SPORTS = os.getenv("LACTATE_THRESHOLD_SPORTS", "RUNNING").upper().split(",") # Garmin currently implements RUNNING, but has provisions for CYCLING, and SWIMMING
@@ -2007,6 +2012,115 @@ def fetch_write_bulk(start_date_str, end_date_str):
                     raise err
 
 
+# %% [markdown]
+# ## Optional refresh trigger (fetch the recent data on request)
+
+# %%
+# With REFRESH_TRIGGER_PORT set, an HTTP POST /refresh fetches yesterday's and today's data right away
+# (for example just after the watch synced to the phone app) instead of waiting for the next scheduled
+# update. The fetch runs in the main loop below, like the scheduled ones; the request waits for it to finish.
+class RefreshTrigger:
+    def __init__(self):
+        self.requested = threading.Event()
+        self.condition = threading.Condition()
+        self.pending = False
+        self.finished = 0 # number of refreshes done
+        self.last_finished_at = None
+        self.last_result = None # whether the last refresh succeeded
+
+    def wait_for_refresh(self, timeout):
+        with self.condition:
+            if self.pending:
+                logging.info("Refresh trigger : refresh requested, joining the one in progress")
+            elif self.last_finished_at is not None and time.monotonic() - self.last_finished_at < REFRESH_TRIGGER_MIN_INTERVAL_SECONDS:
+                logging.info("Refresh trigger : refresh requested, last one is recent, not fetching again")
+                return self.last_result
+            else:
+                logging.info("Refresh trigger : refresh requested")
+                self.pending = True
+                self.requested.set()
+            target = self.finished + 1 # the refresh in progress (or about to start) is shared
+            if self.condition.wait_for(lambda: self.finished >= target, timeout):
+                return self.last_result
+            return None
+
+    def done(self, succeeded):
+        with self.condition:
+            self.pending = False
+            self.finished += 1
+            self.last_finished_at = time.monotonic()
+            self.last_result = succeeded
+            self.condition.notify_all()
+
+refresh_trigger = RefreshTrigger()
+
+def run_requested_refresh(local_timediff):
+    """Fetch yesterday and today in the main loop when a request is pending.
+    Returns (whether a refresh ran, whether it succeeded)."""
+    if not refresh_trigger.requested.is_set():
+        return False, True
+    refresh_trigger.requested.clear()
+    succeeded = True
+    try:
+        local_now = datetime.now(pytz.utc) + local_timediff
+        today_str = local_now.strftime("%Y-%m-%d")
+        yesterday_str = (local_now - timedelta(days=1)).strftime("%Y-%m-%d")
+        failures_before = database_write_failures
+        fetch_write_bulk(yesterday_str, today_str)
+        if DATABASE_BACKEND == 'postgres' and database_write_failures > failures_before:
+            succeeded = False
+            logging.error("Refresh trigger : some database writes failed")
+        else:
+            logging.info(f"Refresh trigger : fetched {yesterday_str} to {today_str}")
+    except Exception as err:
+        succeeded = False
+        logging.error("Refresh trigger : fetch failed : " + str(err))
+    refresh_trigger.done(succeeded)
+    return True, succeeded
+
+class RefreshRequestHandler(BaseHTTPRequestHandler):
+    def reply(self, status, body):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        if status == 405:
+            self.send_header("Allow", "POST")
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_POST(self):
+        if self.path.split("?")[0] != "/refresh":
+            return self.reply(404, {"status": "not found"})
+        if REFRESH_TRIGGER_TOKEN:
+            supplied = self.headers.get("Authorization", "").encode()
+            if not hmac.compare_digest(supplied, ("Bearer " + REFRESH_TRIGGER_TOKEN).encode()):
+                logging.warning("Refresh trigger : request refused (missing or wrong token)")
+                return self.reply(401, {"status": "unauthorized"})
+        result = refresh_trigger.wait_for_refresh(REFRESH_TRIGGER_TIMEOUT_SECONDS)
+        if result is None:
+            return self.reply(504, {"status": "timeout"})
+        if not result:
+            return self.reply(500, {"status": "error"})
+        return self.reply(200, {"status": "ok"})
+
+    def do_GET(self):
+        if self.path.split("?")[0] != "/refresh":
+            return self.reply(404, {"status": "not found"})
+        return self.reply(405, {"status": "method not allowed"})
+
+    def log_message(self, format, *args):
+        pass # one log line per request is written above, no access log
+
+def start_refresh_trigger():
+    if not REFRESH_TRIGGER_PORT:
+        return
+    server = ThreadingHTTPServer(("0.0.0.0", int(REFRESH_TRIGGER_PORT)), RefreshRequestHandler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    logging.info(f"Refresh trigger : listening on port {REFRESH_TRIGGER_PORT} for POST /refresh" + ("" if REFRESH_TRIGGER_TOKEN else " (no token set)"))
+
+
 if __name__ == "__main__":
     garmin_obj = garmin_login()
 
@@ -2041,22 +2155,35 @@ if __name__ == "__main__":
             logging.warning(f"Unable to determine user's timezone - Defaulting to UTC. Consider providing TZ identifier with USER_TIMEZONE environment variable")
             local_timediff = timedelta(hours=0)
         
+        start_refresh_trigger()
+
         while True:
             last_upload_ms = (garmin_obj.get_device_last_used() or {}).get('lastUsedDeviceUploadTime')
             if not last_upload_ms:
                 logging.warning(f"No last upload time from Garmin : trying again in {UPDATE_INTERVAL_SECONDS} seconds")
-                time.sleep(UPDATE_INTERVAL_SECONDS)
-                continue
-            last_watch_sync_time_UTC = datetime.fromtimestamp(int(last_upload_ms/1000)).astimezone(pytz.timezone("UTC"))
-            if last_influxdb_sync_time_UTC < last_watch_sync_time_UTC:
-                logging.info(f"Update found : Current watch sync time is {last_watch_sync_time_UTC} UTC")
-                failures_before = database_write_failures
-                fetch_write_bulk((last_influxdb_sync_time_UTC + local_timediff).strftime('%Y-%m-%d'), (last_watch_sync_time_UTC + local_timediff).strftime('%Y-%m-%d')) # Using local dates for deciding which dates to fetch in current iteration (see issue #25)
-                if DATABASE_BACKEND == 'postgres' and database_write_failures > failures_before:
-                    logging.warning("Some database writes failed : fetching the same dates again on the next update")
-                else:
-                    last_influxdb_sync_time_UTC = last_watch_sync_time_UTC
             else:
-                logging.info(f"No new data found : Current watch and influxdb sync time is {last_watch_sync_time_UTC} UTC")
+                last_watch_sync_time_UTC = datetime.fromtimestamp(int(last_upload_ms/1000)).astimezone(pytz.timezone("UTC"))
+                if last_influxdb_sync_time_UTC < last_watch_sync_time_UTC:
+                    logging.info(f"Update found : Current watch sync time is {last_watch_sync_time_UTC} UTC")
+                    failures_before = database_write_failures
+                    fetch_write_bulk((last_influxdb_sync_time_UTC + local_timediff).strftime('%Y-%m-%d'), (last_watch_sync_time_UTC + local_timediff).strftime('%Y-%m-%d')) # Using local dates for deciding which dates to fetch in current iteration (see issue #25)
+                    if DATABASE_BACKEND == 'postgres' and database_write_failures > failures_before:
+                        logging.warning("Some database writes failed : fetching the same dates again on the next update")
+                    else:
+                        last_influxdb_sync_time_UTC = last_watch_sync_time_UTC
+                else:
+                    logging.info(f"No new data found : Current watch and influxdb sync time is {last_watch_sync_time_UTC} UTC")
             logging.info(f"waiting for {UPDATE_INTERVAL_SECONDS} seconds before next automatic update calls")
-            time.sleep(UPDATE_INTERVAL_SECONDS)
+            refresh_trigger.requested.wait(UPDATE_INTERVAL_SECONDS) # same as sleeping UPDATE_INTERVAL_SECONDS, unless a refresh is requested
+            ran, succeeded = run_requested_refresh(local_timediff)
+            if ran and succeeded:
+                # The refresh fetched yesterday and today: move the cursor to the watch's
+                # last upload so the next loop does not fetch the same days again.
+                try:
+                    last_upload_ms = (garmin_obj.get_device_last_used() or {}).get('lastUsedDeviceUploadTime')
+                    if last_upload_ms:
+                        last_watch_sync_time_UTC = datetime.fromtimestamp(int(last_upload_ms/1000)).astimezone(pytz.timezone("UTC"))
+                        if last_influxdb_sync_time_UTC < last_watch_sync_time_UTC:
+                            last_influxdb_sync_time_UTC = last_watch_sync_time_UTC
+                except Exception as err:
+                    logging.warning("Refresh trigger : unable to read the watch sync time : " + str(err))
