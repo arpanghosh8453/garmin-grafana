@@ -768,6 +768,79 @@ def get_body_composition(date_str):
     return points_list
 
 # %%
+def get_activity_gear_names(activity_id):
+    """Return gear names linked to one activity, without blocking summary import."""
+    try:
+        gear_data = garmin_obj.get_activity_gear(activity_id) or []
+        if isinstance(gear_data, dict):
+            gear_data = gear_data.get('gear') or gear_data.get('gearList') or gear_data.get('items') or [gear_data]
+        if not isinstance(gear_data, list):
+            logging.warning("Unexpected gear response for activity %s: %s", activity_id, type(gear_data).__name__)
+            return None
+        names = []
+        for gear in gear_data:
+            if not isinstance(gear, dict):
+                continue
+            name = gear.get('displayName') or gear.get('customMakeModel') or gear.get('gearName')
+            if name and str(name) not in names:
+                names.append(str(name))
+        return ', '.join(names) if names else None
+    except Exception as err:
+        if is_transport_error(err):
+            raise
+        logging.warning("Could not retrieve gear for activity %s: %s", activity_id, err)
+        return None
+
+
+def multisport_child_gear(activity, activity_list):
+    """Retrieve child activities from Garmin's parent activity details.
+
+    The daily activity list may omit multisport children. Garmin's parent
+    activity details expose their IDs in metadataDTO.childIds, in segment order.
+    """
+    parent_id = activity.get('activityId')
+    children = []
+    if not parent_id:
+        return children
+
+    try:
+        parent_details = garmin_obj.get_activity(parent_id) or {}
+        # Garmin stores multisport child IDs inside metadataDTO, not at top level.
+        metadata = parent_details.get('metadataDTO') or {}
+        child_ids = metadata.get('childIds') or []
+        logging.warning(
+            "MULTISPORT PARENT DEBUG: parent=%s keys=%s metadataKeys=%s",
+            parent_id, list(parent_details.keys()), list(metadata.keys())
+        )
+        logging.warning("MULTISPORT DEBUG: parent=%s childIds=%s", parent_id, child_ids)
+    except Exception as err:
+        if is_transport_error(err):
+            raise
+        logging.warning("Could not retrieve multisport children for activity %s: %s", parent_id, err)
+        return children
+
+    for child_id in child_ids:
+        try:
+            child_details = garmin_obj.get_activity(child_id) or {}
+            summary = child_details.get('summaryDTO') or {}
+            activity_type = child_details.get('activityTypeDTO') or {}
+            start_time = summary.get('startTimeGMT')
+            if not start_time:
+                logging.warning("Missing startTimeGMT for multisport child %s of %s", child_id, parent_id)
+                continue
+            children.append({
+                'activityId': child_id,
+                'startTimeGMT': start_time,
+                'activityType': {'typeKey': activity_type.get('typeKey') or 'unknown'},
+                'distance': summary.get('distance'),
+            })
+        except Exception as err:
+            if is_transport_error(err):
+                raise
+            logging.warning("Could not retrieve multisport child %s of %s: %s", child_id, parent_id, err)
+
+    return children
+
 def get_activity_summary(date_str):
     points_list = []
     activity_with_gps_id_dict = {}
@@ -778,7 +851,7 @@ def get_activity_summary(date_str):
         logging.info(f"ACTIVITY_TYPE_FILTER active: kept {len(activity_list)} activities matching {ACTIVITY_TYPE_FILTER}")
     for activity in activity_list:
         activity_type_key = (activity.get('activityType') or {}).get('typeKey', "Unknown")
-        if activity.get('hasPolyline') or ALWAYS_PROCESS_FIT_FILES: # will process FIT files lacking GPS data if ALWAYS_PROCESS_FIT_FILES is set to True
+        if activity.get('hasPolyline') or ALWAYS_PROCESS_FIT_FILES or activity_type_key.lower() in ('multi_sport', 'multisport', 'triathlon'): # will process FIT files lacking GPS data if ALWAYS_PROCESS_FIT_FILES is set to True
             if not activity.get('hasPolyline'):
                 logging.warning(f"Activity ID {activity.get('activityId')} got no GPS data - yet, activity FIT file data will be processed as ALWAYS_PROCESS_FIT_FILES is on")
             activity_with_gps_id_dict[activity.get('activityId')] = activity_type_key
@@ -791,6 +864,37 @@ def get_activity_summary(date_str):
             }
         if "startTimeGMT" in activity: # "startTimeGMT" should be available for all activities (fix #13)
             activity_id = activity.get('activityId')
+            gear_name = get_activity_gear_names(activity_id)
+            if activity_type_key.lower() in ('multi_sport', 'multisport', 'triathlon'):
+                multisport_gear_names = []
+                if gear_name:
+                    multisport_gear_names.append(gear_name)
+                for child in multisport_child_gear(activity, activity_list):
+                    child_start = child.get('startTimeGMT')
+                    child_id = child.get('activityId')
+                    if not child_start or not child_id:
+                        continue
+                    child_gear = get_activity_gear_names(child_id)
+                    logging.warning(
+                        "MULTISPORT DEBUG: parent=%s child=%s sport=%s gear=%s",
+                        activity_id, child_id,
+                        (child.get('activityType') or {}).get('typeKey'), child_gear
+                    )
+                    if not child_gear:
+                        continue
+                    if child_gear not in multisport_gear_names:
+                        multisport_gear_names.append(child_gear)
+                    points_list.append({
+                        'measurement': 'MultisportSegmentGear',
+                        'time': datetime.fromisoformat(child_start.replace('Z', '+00:00')).replace(tzinfo=pytz.UTC).isoformat(),
+                        'tags': {'Device': GARMIN_DEVICENAME, 'Database_Name': INFLUXDB_DATABASE,
+                                 'ActivityID': activity_id, 'ChildActivityID': child_id},
+                        'fields': {'GearName': child_gear or 'Non attribue',
+                                   'Sport': (child.get('activityType') or {}).get('typeKey', 'unknown'),
+                                   'Distance': child.get('distance')},
+                    })
+                gear_name = ', '.join(multisport_gear_names) if multisport_gear_names else None
+                logging.info('MULTISPORT SUMMARY GEAR: parent=%s gear=%s', activity_id, gear_name)
             hr_zones_data = garmin_obj.get_activity_hr_in_timezones(activity_id)
             hr_zone_boundaries = [None] * 5
             if hr_zones_data:
@@ -813,6 +917,7 @@ def get_activity_summary(date_str):
                     "Activity_ID": activity_id,
                     'Device_ID': activity.get('deviceId'),
                     'activityName': activity.get('activityName'),
+                    'GearName': gear_name,
                     'description': activity.get('description'),
                     'activityType': (activity.get('activityType') or {}).get('typeKey',None),
                     'distance': activity.get('distance'),
@@ -1277,6 +1382,38 @@ def fetch_activity_GPS(activityIDdict): # Uses FIT file by default, falls back t
                                 }
                             }
                             points_list.append(point)
+                            # Preserve the parent activity and expose each FIT session as a separate segment.
+                            # Gear is intentionally not guessed from the parent activity.
+                            segment_start = session_record.get('start_time') or session_record.get('timestamp')
+                            segment_index = session_record.get('message_index')
+                            if segment_index is None:
+                                segment_index = all_sessions_list.index(session_record)
+                            segment_sport = str(session_record.get('sport') or 'unknown')
+                            segment_fields = {
+                                'Activity_ID': activityID,
+                                'SegmentIndex': int(segment_index) + 1,
+                                'Sport': segment_sport,
+                                'SubSport': str(session_record.get('sub_sport') or ''),
+                                'Distance': session_record.get('total_distance'),
+                                'ElapsedDuration': session_record.get('total_elapsed_time'),
+                                'MovingDuration': session_record.get('total_moving_time'),
+                                'Calories': session_record.get('total_calories'),
+                                'AverageHR': session_record.get('avg_heart_rate'),
+                            }
+                            segment_fields = {k: v for k, v in segment_fields.items() if v is not None}
+                            points_list.append({
+                                'measurement': 'MultisportSegment',
+                                'time': segment_start.replace(tzinfo=pytz.UTC).isoformat(),
+                                'tags': {
+                                    'Device': GARMIN_DEVICENAME,
+                                    'Database_Name': INFLUXDB_DATABASE,
+                                    'ActivityID': activityID,
+                                    'ActivitySelector': activity_start_time.strftime('%Y%m%dT%H%M%SUTC-') + activity_type,
+                                    'Segment': str(int(segment_index) + 1),
+                                    'Sport': segment_sport,
+                                },
+                                'fields': segment_fields,
+                            })
                     for length_record in all_lengths_list:
                         if length_record.get('start_time') or length_record.get('timestamp'):
                             point = {
